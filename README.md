@@ -76,4 +76,7 @@ The `team` folder runs one shared server with sign-in for a small team. It needs
 
 - [How the code is laid out](docs/GUIDE.md), [what the app should do](docs/SPEC.md), [connecting storage or an AI](docs/PLUGS.md)
 - [Contributing](CONTRIBUTING.md)
-- Licence: see [LICENSE](LICENSE)
+
+## Licence
+
+Canvas McCanvasFace is **source available**, not open source. Under the [PolyForm Noncommercial License 1.0.0](LICENSE) you can use, change and share it for personal, research, teaching and other non-commercial purposes, as long as you keep the credit in the Required Notice lines. Using it commercially needs written permission: get in touch first.
