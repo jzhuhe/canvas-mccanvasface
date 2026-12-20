@@ -38,9 +38,8 @@ test('public words use the current name and screens take it from config', async 
   assert.equal(NAME, 'Canvas McCanvasFace');
 });
 
-test('both Windows launchers start the same server and show the current title', async () => {
+test('the Windows launcher starts the server and shows the current title', async () => {
   const current = await readFile(`Start ${NAME}.cmd`, 'utf8');
-  assert.equal(current, await readFile('Start Studio.cmd', 'utf8'));
   assert.ok(current.includes('title ' + NAME));
   assert.ok(current.includes('node server.mjs --library "%~dp0library" --open'));
 });
