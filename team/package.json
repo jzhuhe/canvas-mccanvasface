@@ -1,0 +1,10 @@
+{
+  "name": "canvas-mccanvasface-team",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Canvas McCanvasFace for one team, with sign-in. The free app does not need this folder.",
+  "scripts": { "start": "node server.mjs", "test": "node server.test.mjs" },
+  "engines": { "node": ">=22.13" },
+  "dependencies": { "better-auth": "1.7.31" }
+}

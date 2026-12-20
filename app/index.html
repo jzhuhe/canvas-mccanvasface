@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <title>Boards</title>
+</head>
+<body>
+<main id="app" class="studio standalone"></main>
+<script type="module">
+  import {startStudio} from './main.js'
+  import {NAME} from './config.js'
+  document.title = NAME
+  const demo = new URLSearchParams(location.search).has('demo')
+  const store = demo
+    ? (await import('./store-memory.js')).createMemoryStore((await import('./sample.js')).sample)
+    : (await import('./store-http.js')).createHttpStore()
+  startStudio({store, root: document.querySelector('#app'), route: location.hash})
+</script>
+</body>
+</html>

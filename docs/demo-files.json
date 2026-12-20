@@ -1,0 +1,23 @@
+[
+  "canvas.js",
+  "config.js",
+  "core.js",
+  "drafts.js",
+  "jobs.js",
+  "main.js",
+  "media.js",
+  "media-view.js",
+  "prepare.js",
+  "sample.js",
+  "screens/add.js",
+  "screens/ask.js",
+  "screens/board.js",
+  "screens/boards.js",
+  "screens/compare.js",
+  "screens/history.js",
+  "screens/version.js",
+  "share.js",
+  "store-memory.js",
+  "styles.css",
+  "ui.js"
+]

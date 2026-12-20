@@ -1,0 +1,25 @@
+# Your boards and test boards stay on your computer
+/library/
+/scratch-library/
+library/
+
+# Keys and secrets never go in the repository
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*secret*
+*credential*.json
+*.unlock
+outbox/
+
+# Tools and system files
+node_modules/
+__pycache__/
+*.pyc
+debug.log
+.DS_Store
+Thumbs.db
+DNU*
+tests/shots/
