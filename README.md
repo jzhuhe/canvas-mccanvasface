@@ -79,4 +79,4 @@ The `team` folder runs one shared server with sign-in for a small team. It needs
 
 ## Licence
 
-Canvas McCanvasFace is **source available**, not open source. Under the [PolyForm Noncommercial License 1.0.0](LICENSE) you can use, change and share it for personal, research, teaching and other non-commercial purposes, as long as you keep the credit in the Required Notice lines. Using it commercially needs written permission: get in touch first.
+Canvas McCanvasFace is **source available**, not open source. Under the [PolyForm Noncommercial License 1.0.0](LICENSE) you can use, change and share it for personal, research, teaching and other non-commercial purposes, as long as you keep the credit to Jason Zhu He in the Required Notice lines. Using it commercially needs written permission: get in touch first.
