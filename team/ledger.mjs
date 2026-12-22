@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { fail } from '../lib/files.mjs';
 
-const dollar = 1e9, lifetime = 5 * dollar;
+const dollar = 1e9, lifetime = dollar;
 
 export function immediate(db, work) {
   let started = false;
@@ -150,7 +150,7 @@ export function ledger(db, person = null, server) {
       reap();
       if (!worker || !db.prepare('SELECT 1 FROM workers WHERE id=?').get(worker)) fail('Try again.', 503);
       const own = totals(person), all = totals(null);
-      if (amount > lifetime - own.total || !cap || amount > cap - all.total)
+      if (own.total >= lifetime || amount > lifetime - own.total || !cap || amount > cap - all.total)
         fail('This request would exceed the demo budget.', 409);
       if (own.active >= 2 || all.active >= 6) fail('Too many requests running. Try again later.', 429);
       const id = randomUUID();

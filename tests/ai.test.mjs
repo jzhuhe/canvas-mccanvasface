@@ -31,6 +31,22 @@ test('a retry confirmed in another window cannot buy a third attempt', async () 
   assert.equal((await board(lib)).versions.length, 2);
 });
 
+test('combined results with the same generated title stay distinct', async () => {
+  const lib = await setup('First');
+  await lib.act('board', 'version.add', { id:'second', items:[{kind:'text',text:'Second'}] });
+  await lib.act('board', 'request.add', { id:'blend', type:'combine', count:3,
+    from:['first','second'], instructions:'Blend' });
+  const plug = { ...fake, async run() {
+    const result = { title:'Blend', files:[{name:'draft.txt',text:'Test'}] };
+    return { results:[result,result,result], usage:{}, cost:0 };
+  } };
+  const done = await runRequest(lib, 'board', 'blend', { plug });
+  assert.equal(done.state, 'done', done.error);
+  const names = (await board(lib)).versions.slice(-3).map(v => v.title);
+  assert.equal(new Set(names).size, 3);
+  assert.ok(names.every(name => !name.includes('(3)')));
+});
+
 test('the runner saves each arrival once and finishes after the plug returns', async () => {
   const lib = await setup('Change colour', 3);
   const plug = { ...fake, async run(job, options) {

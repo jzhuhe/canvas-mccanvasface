@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { codeDiff, versionFiles } from '../app/media-view.js';
-import { cover, media, csvReader, readCSV, resultName } from '../app/media.js';
+import { appendFiles, cover, media, csvReader, pdfCover, readCSV, resultName, tileItems } from '../app/media.js';
 import { createMemoryStore } from '../app/store-memory.js';
 import * as old from './old/core-format-1.js';
 
@@ -74,6 +74,25 @@ test('code comparison keeps punctuation and unchanged lines around an edit in lo
     assert.equal(changes.filter(w=>w.type!=='added').map(w=>w.text).join(''), a);
     assert.equal(changes.filter(w=>w.type!=='removed').map(w=>w.text).join(''), b);
   }
+});
+
+test('same-name pages keep their own tiles, pictures cover only their matching PDFs', async () => {
+  const store = createMemoryStore({});
+  const { id } = store.act(null, 'board.create', {title:'Mixed files'});
+  const names = ['drop.html','drop.png','slides.png','slides.pdf','menu.pdf','menu.png'];
+  for (const order of [names, names.slice().reverse()]) {
+    const items = [];
+    appendFiles(items, await store.addFiles(id, order.map(name=>new File(['test'],name))));
+    assert.equal(items.length, 6);
+    const tiles = tileItems(items);
+    assert.deepEqual(tiles.map(i=>i.part).sort(), ['drop.html','drop.png','menu','slides']);
+    for (const item of tiles) {
+      const picture = pdfCover(item,items);
+      if (item.kind==='file') assert.equal(picture.name, item.part+'.png');
+      else assert.equal(picture, undefined);
+    }
+  }
+  store.reset();
 });
 
 test('the matching still takes priority over another picture in the same version', () => {

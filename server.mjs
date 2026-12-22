@@ -233,7 +233,9 @@ async function route(req, res, who, publicURL) {
     }
     if (root !== 'api') {
       // Nothing inside the app, and no page a saved page moves on to, may come from another address.
-      if (!context.appOnly) res.setHeader('Content-Security-Policy', "frame-src 'self'; frame-ancestors 'none'");
+      // The sample boards at /?demo live in the tab, so their pages have data: and blob: addresses. Those never reach the network.
+      const sample = root === 'index.html' && new URLSearchParams(query).has('demo') ? ' data: blob:' : '';
+      if (!context.appOnly) res.setHeader('Content-Security-Policy', "frame-src 'self'" + sample + "; frame-ancestors 'none'");
       return serveApp(res, await inside(app, ...(root === 'app' ? parts.slice(1) : parts)));
     }
     if (resource === 'info' && !id) return reply(person ? person.info() : await lib.info());
@@ -274,8 +276,21 @@ export function httpServer(who, publicURL, busy, healthy) {
       if (res.headersSent) return res.destroy();
       req.resume();
       if (busy?.(err)) return json(res, { error: 'Try again.' }, 503);
+      const missing = err.status === 404 || ['ENOENT','ENOTDIR','EISDIR'].includes(err.code);
+      if (err.status === 429 && req.headers['sec-fetch-dest'] === 'document') {
+        res.writeHead(429, {'Content-Type':'text/html; charset=utf-8', 'Retry-After':'60'});
+        return res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>Too many requests</title>' +
+          '<link rel="stylesheet" href="/styles.css"><main class="studio standalone"><div class="empty">' +
+          '<p role="alert">Too many requests. Wait a minute and try again.</p><a href="/">Back to boards</a></div></main>');
+      }
+      if (req.method === 'GET' && !req.url.startsWith('/api/') && missing) {
+        res.writeHead(404, {'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'"});
+        return res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>Not found</title>' +
+          '<link rel="stylesheet" href="/styles.css"><main class="studio standalone"><div class="empty"><h1>Not found</h1>' +
+          '<p>We couldn’t find that page.</p><a href="/">Back to boards</a></div></main>');
+      }
       if (err.user) return json(res, { error: err.message, ...(err.clash && { clash: err.clash }) }, err.status || 400);
-      if (['ENOENT','ENOTDIR','EISDIR'].includes(err.code))
+      if (missing)
         return json(res, { error: 'Board or file not found.' }, 404);
       if (err instanceof TypeError || err instanceof URIError)
         return json(res, { error: 'Check the action and file name.' }, 400);

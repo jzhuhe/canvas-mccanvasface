@@ -11,6 +11,18 @@ export const pageRoutes = [['GET', 'page/:ticket/*', 'ticket'], ['GET', 'picture
 export const demoPageRoutes = [['POST','page/:ticket/*','ticket']];
 export const token = () => randomBytes(32).toString('base64url');
 
+// Dispatch before app routing (including /health). Each handler still checks
+// its own Host and Origin. Forward only to the existing ticket handler.
+export function sharedPort(app, pageURL, currentSite) {
+  const pageHost = new URL(pageURL).host;
+  return createServer((req, res) => {
+    if (req.headers.host !== pageHost) return app.emit('request', req, res);
+    const site = currentSite();
+    if (!site) return res.writeHead(503).end();
+    site.server.emit('request', req, res);
+  });
+}
+
 // A frame cannot attach its proof to relative requests. Inline only selected local resources.
 async function offlinePage(lib,board,item,bytes) {
   const files=new Map();
@@ -104,7 +116,8 @@ export function pages(db, ttl, parent, publicURL, demo) {
   const address = () => publicURL ?? 'http://127.0.0.1:' + server.address().port;
   async function handle(req, res) {
     if (demo) demo.hit(req);
-    if (req.headers.cookie?.includes('team-') || req.headers.host !== new URL(address()).host ||
+    if ((demo && publicURL ? req.headers.cookie : req.headers.cookie?.includes('team-')) ||
+        req.headers.host !== new URL(address()).host ||
         publicURL && req.headers.origin && ![parent, publicURL].includes(req.headers.origin)) missing();
     const [root, key, ...parts] = req.url.split('?')[0].slice(1).split('/');
     const action = (demo ? demoPageRoutes : pageRoutes).find(r => r[0]===req.method && r[1].startsWith(root + '/'))?.[2];

@@ -1,7 +1,7 @@
 import {startStudio} from './main.js'
 import {NAME} from './config.js'
 import {createHttpStore} from './store-http.js'
-import {box,button,compact,el,field,para,primary,row,select} from './ui.js'
+import {box,button,compact,el,field,link,para,primary,row,select} from './ui.js'
 import {ticketSource} from './tickets.js'
 
 document.title=NAME
@@ -9,9 +9,15 @@ const warning='This is a free demo and can stop at any time. Keep your own copy.
 const root=document.querySelector('#app')
 const params=new URL(import.meta.url).searchParams
 const demoServer=params.has('demo')
-const codeHint=params.has('email')?'Enter the newest code from your email.':'Enter the newest code from the local outbox.'
-const team={demoServer,warning,askButton,balance,report,download,people,account,share,signedOut,checkAccess,credit,looking,resolveClash,reviewFiles}
+const query=new URLSearchParams(location.search)
+let full=params.has('full')||query.has('full')
+const codeHint=(email,limited)=>limited?'This network has made 3 new accounts in 24 hours. If you already have an account, '+
+  (params.has('email')?'we sent a code to '+email+'. It lasts 10 minutes.':'the newest code is in the local outbox.')+' New sign-ups can try again tomorrow.':
+  params.has('email')?'We sent a code to '+email+'. It lasts 10 minutes.':'Enter the newest code from the local outbox.'
+let destination=''
+const team={demoServer,warning,askButton,balance,exhausted,report,download,people,account,share,signedOut,checkAccess,credit,looking,resolveClash,reviewFiles}
 const store=createHttpStore(team)
+if(demoServer&&params.get('contact')) store.contact=()=>link('Get in touch',params.get('contact'))
 const {request,send}=store
 const roles=[['view','View'],['comment','Comment'],['edit','Edit']]
 const changes=new BroadcastChannel('team-session')
@@ -57,7 +63,33 @@ function policy(text,file=text) {
   return Object.assign(el('a','',text),{href:'./'+file+'.html',target:'_blank',rel:'noopener noreferrer'})
 }
 
-function signIn(email='',signup) {
+function fullNotice(join) {
+  return box('stack',el('h2','','The demo is full'),
+    para('If you already have an account, you can still sign in.'),
+    row(button('Join the waiting list',join),link('Clone it yourself',params.get('repo'))))
+}
+
+function waitingList(panel,address='') {
+  const email=Object.assign(el('input'),{type:'email',value:address,required:true})
+  const consent=Object.assign(el('input'),{type:'checkbox',required:true})
+  const error=Object.assign(para(''),{role:'alert'})
+  const submit=Object.assign(primary('Join the waiting list'),{type:'submit'})
+  const form=el('form','stack sign-in',el('h2','','The demo is full'),link('Clone it yourself',params.get('repo')),
+    el('label','','Email',email),el('label','file-choice',consent,'Email me once when there is space.'),
+    error,submit,button('Back',()=>signIn(panel)))
+  form.onsubmit=async event=>{
+    event.preventDefault()
+    submit.disabled=true
+    try {
+      await send('/api/auth/waitlist','POST',{email:email.value.trim(),consent:consent.checked})
+      form.replaceChildren(para('You\u2019re on the waiting list.'))
+    } catch(e) {error.textContent=e.message;submit.disabled=false}
+  }
+  panel.replaceChildren(form)
+  email.focus()
+}
+
+function signIn(panel,email='',signup,limited) {
   const name=field('Name')
   const terms=Object.assign(el('input'),{type:'checkbox',required:true})
   const details=()=>signup||{name:name.input.value,terms:terms.checked}
@@ -67,24 +99,39 @@ function signIn(email='',signup) {
   const error=Object.assign(para(''),{role:'alert'})
   const submit=primary(email?'Sign in':'Send code')
   submit.type='submit'
-  const form=el('form','stack sign-in',el('h1','',NAME),el('h2','','Sign in'),
-    demoServer?compact(email?codeHint:'Sign up or sign in for $5 of AI in total.'):
+  const google=demoServer&&!email&&params.has('google')&&button('Sign in with Google',async()=>{
+    if(submit.disabled||!terms.reportValidity()) return
+    google.disabled=submit.disabled=true
+    try {
+      const {url}=await send('/api/auth/google','POST',{terms:true})
+      try {sessionStorage.setItem('canvas-return',destination)} catch {}
+      location.assign(url)
+    } catch(e) {
+      error.textContent=e.user?e.message:'Could not sign in with Google. Try again.'
+      google.disabled=submit.disabled=false
+    }
+  })
+  const form=el('form','stack sign-in',!panel&&[el('h1','',NAME),el('h2','','Sign in')],
+    demoServer&&full&&!email?fullNotice(()=>waitingList(panel,input.value)):
+    demoServer?compact(email?codeHint(email,limited):'Sign up or sign in to make your own boards with $1 of free AI.'):
     email?para('If '+email+' was invited, the code is in the local team outbox.'):compact('Use your team address at example.com.'),
-    el('label','',email?'Code':'Email',input),demoServer&&!email&&name.wrap,
     demoServer&&!email&&el('label','file-choice',terms,el('span','','I agree to the ',policy('terms'),' and have read the ',policy('privacy notice','privacy'),'. Only use work you can share with the AI service.')),
+    google,google&&compact('Or use an email code'),
+    el('label','',email?'Code':'Email',input),demoServer&&!email&&name.wrap,
     demoServer&&compact(warning),error,submit,
     email&&button('Send another code',async()=>{
       if(submit.disabled) return
       submit.disabled=true
       try {
-        await send('/api/auth/email-otp/send-verification-otp','POST',{email,...(demoServer&&details())})
+        const again=await send('/api/auth/email-otp/send-verification-otp','POST',{email,...(demoServer&&details())})
         input.value=''
-        error.textContent=demoServer?codeHint:'If you were invited, use the newest code in the local team outbox.'
+        if(demoServer) error.role='status'
+        error.textContent=demoServer?codeHint(email,again.limited):'If you were invited, use the newest code in the local team outbox.'
         input.focus()
-      } catch(e) {error.textContent=e.user?e.message:'Could not send a code. Try again.'}
+      } catch(e) {error.role='alert';error.textContent=e.user?e.message:'Could not send a code. Try again.'}
       finally {submit.disabled=false}
     }),
-    email&&button('Use another email',()=>signIn()))
+    email&&button('Use another email',()=>signIn(panel)))
   form.onsubmit=async e=>{
     e.preventDefault()
     if(submit.disabled) return
@@ -92,33 +139,29 @@ function signIn(email='',signup) {
     try {
       const value=input.value.trim()
       if(!email) {
-        await send('/api/auth/email-otp/send-verification-otp','POST',{email:value,...(demoServer&&details())})
-        signIn(value,details())
+        const sent=await send('/api/auth/email-otp/send-verification-otp','POST',{email:value,...(demoServer&&details())})
+        signIn(panel,value,details(),sent.limited)
       } else {
-        await send('/api/auth/sign-in/email-otp','POST',{email,otp:value})
+        const result=await send('/api/auth/sign-in/email-otp','POST',{email,otp:value})
         changes.postMessage('signed in')
+        if(panel) {
+          history.replaceState({destination},'',location.pathname+(result.sample?'?sample='+encodeURIComponent(result.sample):''))
+        }
         location.reload()
       }
     } catch(e) {
+      error.role='alert'
       error.textContent=e.user?e.message:'Could not sign in. Try again.'
       if(demoServer&&e.message==='The demo is full') {
-        terms.checked=false
-        form.replaceChildren(el('h1','',e.message),para(email),el('label','file-choice',terms,'Email me once when there is space.'),error,submit,button('Back',()=>signIn()))
-        error.textContent=''
-        submit.textContent='Join the waiting list'
-        form.onsubmit=async event=>{
-          event.preventDefault()
-          try {
-            await send('/api/auth/waitlist','POST',{email,consent:terms.checked})
-            form.replaceChildren(para('You’re on the waiting list.'),button('Back',()=>signIn()))
-          } catch(err) {error.textContent=err.message}
-        }
+        full=true
+        return waitingList(panel,email||input.value)
       } else input.select()
       submit.disabled=false
     }
   }
-  root.replaceChildren(box('screen',box('scroll',form)))
-  input.focus()
+  if(panel) panel.replaceChildren(form)
+  else root.replaceChildren(box('screen',box('scroll',form)))
+  if(!panel||email) input.focus()
 }
 
 function credit(name,action='',short=false) {
@@ -204,18 +247,18 @@ function reviewFiles(sheet,items) {
   })
 }
 
+function exhausted() {
+  return box('stack',para('Research preview exhausted. Clone it yourself:'),
+    link(NAME,params.get('repo')),store.contact?.()||link('Get in touch','https://www.linkedin.com/in/jason-zhu-he/'))
+}
+
 function askButton(ask) {
-  const control=button('Refine',ask,'primary demo-ask','Refine')
-  store.ai().then(({left})=>{
-    control.append(el('small','',' $'+left.toFixed(2)))
-    control.title='$'+left.toFixed(2)+' left of your $5.'
-  }).catch(()=>{})
-  return control
+  return button('Refine',ask,'primary demo-ask')
 }
 
 function balance({left,enabled}) {
-  const amount='$'+left.toFixed(2)+' left of your $5.'
-  return !left?'Your $5 is used up. Your boards are still here.':enabled?amount:amount+' AI is switched off right now'
+  const amount='$'+left.toFixed(2)+' left of your $1.'
+  return enabled?amount:amount+' AI is switched off right now'
 }
 
 function report(sheet,board,version) {
@@ -253,7 +296,8 @@ function erase(sheet) {
     try {
       await send('/api/account','DELETE',{email:email.input.value})
       changes.postMessage('deleted')
-      signedOut()
+      history.replaceState({accountDeleted:true},'',location.pathname)
+      location.reload()
     } catch(e) {error.textContent=e.message;submit.disabled=false}
   })
   body.append(para('This stops running requests and permanently removes your boards, files, requests, reports, sign-ins, name and email. Download any boards you want first.'),
@@ -265,9 +309,12 @@ function erase(sheet) {
 function account(sheet,connect,run) {
   const {body,close}=sheet(user.name)
   if(demoServer) {
-    const status=para('')
+    const status=box('stack')
     body.append(status,compact(warning),button('Delete my account',()=>{close();erase(sheet)}))
-    run(async()=>{status.textContent=balance(await store.ai())})
+    run(async()=>{
+      const data=await store.ai()
+      status.replaceChildren(data.exhausted?exhausted():balance(data))
+    })
   }
   else body.append(button('Your own AI key',()=>{close();connect()}))
   body.append(para(user.email),
@@ -362,7 +409,40 @@ function share(board,sheet,run) {
 try {
   root.dataset.theme=localStorage.getItem('studio-appearance')||'system'
 } catch {}
-try {
-  user=await store.info()
+let unavailable
+try {user=await store.info()} catch(e) {if(e.status===429) unavailable=e.message}
+if(unavailable) root.replaceChildren(box('screen',box('empty',Object.assign(para(unavailable),{role:'alert'}))))
+else if(user) {
+  let resume=''
+  try {
+    if(query.has('sample')&&query.get('sample')===user.sample)
+      resume=history.state?.destination??sessionStorage.getItem('canvas-return')??''
+    sessionStorage.removeItem('canvas-return')
+  } catch {}
+  if(query.has('sample')) {
+    const path=resume&&user.sample?'#/b/'+encodeURIComponent(user.sample)+resume:''
+    team.resume=resume.split('/')[2]
+    history.replaceState(null,'',location.pathname+path)
+  }
   stop=startStudio({store,root,route:location.hash})
-} catch {signIn()}
+} else if(demoServer) {
+  // Only expose the read side of the in-memory sample. Private boards still require a session.
+  const {createMemoryStore}=await import('./store-memory.js')
+  const {sample}=await import('./sample.js')
+  const {info,listBoards,load,at,history:boardHistory,fileUrl,subscribe}=createMemoryStore(sample)
+  const guest=(sheet,version)=>{
+    destination=version?'/v/'+encodeURIComponent(version):location.hash.startsWith('#/b/coffee')?location.hash.slice('#/b/coffee'.length)||'/':''
+    signIn(sheet('Sign in').body)
+  }
+  if(query.has('full')) history.replaceState(null,'',location.pathname)
+  const intro=sheet=>{
+    const deleted=history.state?.accountDeleted
+    if(deleted) history.replaceState(null,'',location.href)
+    return box('stack',
+      deleted&&Object.assign(para('Your account was deleted.'),{role:'status'}),
+      para('Keep every version of what you make with AI on one board. Look round the sample'+
+        (full?'.':' or sign in to make your own with $1 of free AI.')),
+      full&&fullNotice(()=>waitingList(sheet('Waiting list').body)))
+  }
+  stop=startStudio({store:{info,listBoards,load,at,history:boardHistory,fileUrl,subscribe,guest,intro,contact:store.contact},root,route:location.hash})
+} else signIn()

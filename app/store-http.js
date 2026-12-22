@@ -10,7 +10,7 @@ export function createHttpStore(team) {
     catch { throw Object.assign(new Error('Check that the local server is running.'), { user: true }); }
     const result = await response.json();
     if (team && response.status === 404 && url === '/api/info') team.signedOut();
-    if (!response.ok) throw Object.assign(new Error(result.error), { user: true, clash: result.clash });
+    if (!response.ok) throw Object.assign(new Error(result.error), { user: true, status: response.status, clash: result.clash });
     return result;
   }
 

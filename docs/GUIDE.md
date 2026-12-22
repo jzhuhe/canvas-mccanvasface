@@ -7,7 +7,7 @@ Start with [README](../README.md) to use the app, [SPEC](SPEC.md) for expected b
 
 ## Find the code
 
-Run commands from the project root with Node 20 or later. Use a fresh temporary folder for experiments.
+Run commands from the project root with Node 22 or later. Use a fresh temporary folder for experiments.
 For example, in PowerShell run `node server.mjs --library "$env:TEMP/studio-$([guid]::NewGuid())"`.
 Open the printed address with `/?demo` to try sample boards. Reloading resets the demo.
 

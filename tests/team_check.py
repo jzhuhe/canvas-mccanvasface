@@ -387,13 +387,15 @@ def check(pages, url, folder, parts, media_url):
         press(viewer, card(viewer, 'Ticket files'))
         press(viewer, 'Open')
         field(viewer, 'Part').select_option(index=1)
-        expect(viewer.locator('.picture img')).to_have_attribute('src', re.compile(media_url + '/page/'))
+        # sample.svg is also the cover of sample.pdf, so the PDF part holds a second, hidden copy of the picture.
+        expect(viewer.locator('.picture img:visible')).to_have_attribute('src', re.compile(media_url + '/page/'))
         field(viewer, 'Part').select_option(index=5)
         expect(viewer.locator('.source')).to_contain_text('const shown')
         field(viewer, 'Part').select_option(index=6)
         expect(viewer.locator('table')).to_contain_text('Lee, Joe')
         field(viewer, 'Part').select_option(index=2)
         expect(viewer.get_by_text('Open in a new tab')).to_be_visible()
+        expect(viewer.locator('article:visible img[alt="sample"]')).to_have_attribute('src', re.compile(media_url + '/page/'))
         for index, kind in enumerate(('audio', 'video'), 3):
             field(viewer, 'Part').select_option(index=index)
             viewer.wait_for_function('kind => document.querySelector(kind)?.readyState >= 1', arg=kind)

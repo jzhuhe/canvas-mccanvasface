@@ -134,6 +134,9 @@ class Check:
         w.hit('Close')
         w.card('1A').click()
         w.hit('Refine')
+        # On the board, Refine opens the card full size with its changes box ready. Refine there asks the AI.
+        expect(w.field('Changes for the next version')).to_be_focused()
+        w.hit('Refine')
         w.field('What to change').fill('Make it green')
         w.field('How many versions').select_option('1')
         w.hit('Close')
@@ -151,6 +154,8 @@ class Check:
         w = self.window()
         w.hit('Fit')
         w.card('3A').click()
+        w.hit('Refine')
+        expect(w.field('Changes for the next version')).to_be_focused()
         w.hit('Refine')
         w.hit('Edit it myself')
         w.hit('Save version')

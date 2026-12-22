@@ -40,12 +40,12 @@ export function startStudio({store,root,route,prefix='',exit}) {
   const app={damaged:0,lost:[],path:[],view:{selected:[],mode:'',hide:false},viewing:null,
     appearance:memory.get('studio-appearance')||'system',pastLine:null,confirming:null,panel:null,picture:null}
   let stop,serial=0,busy=false,timeout
-  const newView=()=>({selected:[],mode:'',hide:!!app.board&&memory.get('studio-hide-'+app.board.id)==='yes'})
+  const newView=()=>({selected:[],mode:'',hide:!store.guest&&!!app.board&&memory.get('studio-hide-'+app.board.id)==='yes'})
   const combos=new Map(),labels=new Map()
   const find=id=>core.find(app.board,id)
   const base=()=>'#/b/'+encode(app.board.id)
   const url=i=>store.fileUrl(app.board.id,i,store.team&&app.board.versions.find(v=>v.items.includes(i))?.id)
-  const canEdit=()=>!app.viewing&&(!store.team||['owner','edit'].includes(app.current?.role))
+  const canEdit=()=>!store.guest&&!app.viewing&&(!store.team||['owner','edit'].includes(app.current?.role))
   const canComment=()=>canEdit()||!!store.team&&app.current?.role==='comment'
   const address=hash=>prefix?'#'+[prefix,...hash.slice(2).split('/').filter(Boolean)].join('--'):hash
   const inside=hash=>prefix?'#/'+hash.split('--').slice(1).join('/'):hash||'#/'
@@ -75,7 +75,8 @@ export function startStudio({store,root,route,prefix='',exit}) {
     memory.set('studio-appearance',mode)
   }
   theme(app.appearance)
-  function notice(message) {
+  function notice(message,error=false) {
+    toast.role=error?'alert':'status'
     clearTimeout(timeout)
     toast.textContent=message
     timeout=setTimeout(()=>toast.textContent='',4000)
@@ -84,7 +85,7 @@ export function startStudio({store,root,route,prefix='',exit}) {
     const message=e.user?e.message:'Couldn’t finish. Check the local server and try again.'
     const alert=root.querySelector('dialog[open]:last-of-type .error')
     if(alert) alert.textContent=message
-    else notice(message)
+    else notice(message,true)
   }
   const refuse=message=>{throw Object.assign(new Error(message),{user:true})}
   // unsaved: a function that says whether closing now would lose something. kept: it comes back next time.
@@ -258,6 +259,11 @@ export function startStudio({store,root,route,prefix='',exit}) {
       app.info=await store.info()
       if(key!==serial) return
       app.path=inside(hash).replace(/^#?\/?/,'').split('/').map(decodeURIComponent)
+      if(store.team?.demoServer&&app.path[0]==='b'&&app.path[1]==='coffee') {
+        app.path=app.info.sample?['b',app.info.sample,...app.path.slice(2)]:[]
+        history.replaceState(null,'',address('#/'+app.path.map(encode).join('/')))
+        here=location.href
+      }
       const id=app.path[1]
       if(app.viewing&&(!demo()||app.path[0]!=='b'||id!==app.viewing.id)) app.viewing=null
       if(app.path[0]!=='b'||!id) {
@@ -280,10 +286,14 @@ export function startStudio({store,root,route,prefix='',exit}) {
       if(!canEdit()&&app.path[2]==='combine') app.path=app.path.slice(0,2)
       if(other) app.view=newView()
       stop=store.subscribe(id,()=>sync(id),fresh.revision)
+      if(store.team?.resume&&store.team.resume===app.path[3]&&app.path[2]==='v') {
+        app.focusChanges=true
+        store.team.resume=null
+      }
       render(true)
       screen.focus({preventScroll:true})
     } catch(e) {
-      screen.replaceChildren(box('empty',para(e.user?e.message:'Couldn’t open this board. Check the local server.'),
+      screen.replaceChildren(box('empty',Object.assign(para(e.user?e.message:'Couldn’t open this board. Check the local server.'),{role:'alert'}),
         button('Try again',()=>load()),button('All boards',()=>go('#/'))))
     }
   }
@@ -357,14 +367,17 @@ export function startStudio({store,root,route,prefix='',exit}) {
   })
   on(root,'dragover',e=>{if(app.map) e.preventDefault()})
   function incoming(e) {
-    if(!canEdit()&&mine()) {if(e.type==='drop') e.preventDefault();return}
+    if(!canEdit()&&!store.guest&&mine()) {if(e.type==='drop') e.preventDefault();return}
     if(!mine()||!app.map||app.path[2]||root.querySelector('dialog[open]')||e.target.closest('input,textarea')) return
     if(e.type==='paste'&&!root.contains(e.target)&&!root.classList.contains('standalone')) return
     const data=e.dataTransfer||e.clipboardData
     const text=data.getData('text/plain')
     e.preventDefault()
     const files=Array.from(data.files) // the browser empties its own list once this handler ends
-    if(files.length||text) screens.edit(find(app.view.selected[0]),files,text)
+    if(files.length||text) {
+      if(store.guest) store.guest(sheet)
+      else screens.edit(find(app.view.selected[0]),files,text)
+    }
   }
   on(root,'drop',incoming)
   on(window,'paste',incoming)

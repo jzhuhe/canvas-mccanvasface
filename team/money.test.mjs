@@ -40,7 +40,7 @@ test('the demo never counts less than the AI company bills', { timeout: 120000 }
   const db = new DatabaseSync(join(data, 'team.sqlite'));
   t.after(() => db.close());
   const admin = ledger(db), url = server.baseURL;
-  admin.setLimit(400);
+  admin.setLimit(200);
   let n = 0;
   async function person() {
     const p = { ip: '10.1.0.' + ++n, email: 'money' + n + '@example.org' };
@@ -58,6 +58,8 @@ test('the demo never counts less than the AI company bills', { timeout: 120000 }
       const mail = JSON.parse(await readFile(join(out, f)));
       if (mail.email === p.email) await p.call('auth/sign-in/email-otp', mail);
     }
+    const info = await p.call('ai');
+    assert.equal(info.left, 1);
     p.board = 'boards/' + (await p.call('boards/new/act', { op: 'board.create', args: { title: 'B' } })).id;
     p.version = (await p.call(p.board + '/act', { op: 'version.add', args: { items: [{ kind: 'text', text: 'Hi', part: 'A' }] } })).made;
     return p;

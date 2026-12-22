@@ -1,7 +1,7 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
-import { initStorage, deletionPlan } from './storage.mjs';
+import { initStorage, copySample, deletionPlan } from './storage.mjs';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import { hide, hideObject, hold } from '../lib/keys.mjs';
 import { createOpenRouter } from '../lib/ai/openrouter.mjs';
 import { busy, heartbeat, immediate, ledger } from './ledger.mjs';
 import { token } from './pages.mjs';
+import { googleSignIn } from './google.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const minute = 60000;
@@ -50,27 +51,34 @@ function mailSender(options) {
   const url = options.resendURL ?? 'https://api.resend.com/emails';
   if (options.resendURL !== undefined && !/^http:\/\/127\.0\.0\.1:\d+\/emails$/.test(url))
     fail('Use a local mail test server.');
-  return { limit, resend:true, async send(_, email, otp) {
+  return { limit, resend:true, async send(_, email, message) {
+    const content = message.otp ? { subject:'Your sign-in code',
+      text:'Your sign-in code is ' + message.otp + '. It lasts 10 minutes. If you did not ask for it, ignore this email.' } : message;
     const response = await fetch(url, {
       method:'POST', redirect:'error', signal:AbortSignal.timeout(10000),
       headers:{ authorization:'Bearer ' + key, 'content-type':'application/json' },
-      body:JSON.stringify({ from, to:[email], subject:'Your sign-in code',
-        text:'Your sign-in code is ' + otp + '. It lasts 10 minutes. If you did not ask for it, ignore this email.' }),
+      body:JSON.stringify({ from, to:[email], ...content }),
     });
     await response.body?.cancel();
     if (!response.ok) throw Error('Mail rejected');
   } };
 }
 
-function sendMail(outbox, email, otp) {
-  writeFileSync(join(outbox, randomUUID() + '.json'), JSON.stringify({ email, otp }), { flag: 'wx', mode: 0o600 });
+function sendMail(outbox, email, message) {
+  writeFileSync(join(outbox, randomUUID() + '.json'), JSON.stringify({ email, ...message }), { flag: 'wx', mode: 0o600 });
 }
 
-export async function demoStore(data, options) {
+export async function demoStore(data, options, baseURL) {
   const path = process.env.STUDIO_DEMO_KEY_FILE;
   const mail = mailSender(options);
+  const owner = process.env.STUDIO_DEMO_OWNER_EMAIL?.trim();
+  if (owner) address(owner);
+  const google = googleSignIn(options, baseURL);
   const key = options.key?.trim() || (path ? (await readFile(path, 'utf8')).trim() : '');
   if (key && !/^[!-~]{12,512}$/.test(key)) fail('Check the demo key.');
+  // Lifetime accounts. The owner asked for $1 each and up to $200 in total, so 200 places.
+  const places = Number(options.places ?? process.env.STUDIO_DEMO_PLACES ?? 200);
+  if (!Number.isInteger(places) || places < 1 || places > 1000) fail('Choose from 1 to 1000 demo places.');
   const models = options.models ?? (process.env.STUDIO_DEMO_MODELS || '').split(',').map(m => m.trim()).filter(Boolean);
   if (!Array.isArray(models) || models.length > 10 || models.some(m => typeof m !== 'string' || !/^[\w./:-]+$/.test(m)))
     fail('Choose up to ten demo models.');
@@ -87,6 +95,9 @@ export async function demoStore(data, options) {
       digest TEXT, expires INTEGER, guesses INTEGER DEFAULT 0, PRIMARY KEY(email,visitor));
     CREATE TABLE IF NOT EXISTS waiting(email TEXT PRIMARY KEY, original TEXT, consent INTEGER);
     CREATE TABLE IF NOT EXISTS limits(scope TEXT PRIMARY KEY, until INTEGER, hits INTEGER);
+    CREATE TABLE IF NOT EXISTS googleFlows(flow TEXT PRIMARY KEY, agreed INTEGER, code TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS signupNotice(id INTEGER PRIMARY KEY CHECK(id=1), lastAttempt INTEGER, pending INTEGER);
+    INSERT OR IGNORE INTO signupNotice VALUES(1,0,NULL);
   `);
   const root = initStorage(db,folder);
   // Carry over 4a's network limits without keeping clear addresses.
@@ -124,7 +135,7 @@ export async function demoStore(data, options) {
       db.prepare('DELETE FROM hits WHERE at<=?').run(now-minute);
       for (const scope of scopes) {
         if (db.prepare('SELECT count(*) n FROM hits WHERE scope=?').get(scope).n>=300)
-          fail('You can make 300 requests a minute. Wait a minute and try again.',429);
+          fail('Too many requests. Wait a minute and try again.',429);
         db.prepare('INSERT INTO hits VALUES(?,?)').run(scope,now);
       }
     });
@@ -195,6 +206,7 @@ export async function demoStore(data, options) {
     } finally { db.prepare('DELETE FROM erasing WHERE person=?').run(id); }
   }
   const release = hold(key), releaseMail = hold(options.resendKey);
+  const releaseGoogle = hold(options.googleSecret);
   const calls = new Set();
   let stopping = false;
   const attributes = '; Path=/api; HttpOnly; SameSite=Strict' + (options.publicURL ? '; Secure' : '');
@@ -229,9 +241,91 @@ export async function demoStore(data, options) {
     return !db.prepare('SELECT 1 FROM limits WHERE scope=?').get('pause/email/' + email + '/' + ip);
   }
 
+  function mailAvailable(now) {
+    db.prepare('DELETE FROM mailAttempts WHERE at<=?').run(now - 1440 * minute);
+    return db.prepare('SELECT count(*) n FROM mailAttempts').get().n < mail.limit;
+  }
+
+  // New accounts share a single pending count across workers and restarts.
+  async function notify() {
+    try {
+      const now = Date.now();
+      const notice = immediate(db, () => {
+        const row = db.prepare('SELECT pending,confirmed FROM signupNotice CROSS JOIN demo WHERE pending IS NOT NULL AND lastAttempt<=?')
+          .get(now - 10 * minute);
+        if (!row || !mailAvailable(now)) return;
+        db.prepare('INSERT INTO mailAttempts VALUES(?)').run(now);
+        db.prepare('UPDATE signupNotice SET pending=NULL,lastAttempt=?').run(now);
+        return row;
+      });
+      if (!notice) return;
+      const subject = 'New sign-up: ' + notice.confirmed + ' of ' + places;
+      await mail.send(outbox,owner,{subject,text:subject + '\n' + new Date(notice.pending).toISOString()});
+    } catch { console.error('Sign-up notification failed'); }
+  }
+  const notices = owner && setInterval(notify, 10000).unref();
+  if (owner) void notify();
+
+  const full = () => db.prepare('SELECT confirmed FROM demo').get().confirmed >= places;
+  const daily = (ip, now) => db.prepare('SELECT count(*) n FROM confirmations WHERE visitor=? AND at>?')
+    .get(ip,now-1440*minute).n >= 3;
+
+  function signIn(email, proof, ip, now, secret) {
+    const person = db.prepare('SELECT * FROM people WHERE email=?').get(email);
+    if (person && (person.role !== 'edit' || !person.confirmed)) return 'wrong';
+    // Non-Gmail hosts may treat a plus suffix as a separate mailbox. Codes always
+    // go to the original mailbox. Google must prove that same address directly.
+    if (person && proof.google && !email.endsWith('@gmail.com') &&
+        proof.original.toLowerCase() !== person.original.toLowerCase()) return 'wrong';
+    const id = person?.id ?? randomUUID();
+    if (!person) {
+      db.prepare('DELETE FROM confirmations WHERE at<=?').run(now - 1440 * minute);
+      if (daily(ip,now)) return 'daily';
+      if (!db.prepare('UPDATE demo SET confirmed=confirmed+1 WHERE confirmed<?').run(places).changes) return 'full';
+      db.prepare('INSERT INTO confirmations VALUES(?,?)').run(ip, now);
+      db.prepare(`INSERT INTO people(id,email,name,original,terms,agreed,confirmed,role)
+        VALUES(?,?,?,?,'draft-1',?,?,'edit')`).run(id, email, proof.name, proof.original, proof.agreed, now);
+      if (owner) db.prepare('UPDATE signupNotice SET pending=?').run(now);
+    }
+    db.prepare('DELETE FROM session WHERE expiresAt<=?').run(now);
+    db.prepare('INSERT INTO session VALUES(?,?,?)').run(hash(secret), id, now + 24 * 60 * minute);
+    return { signedIn:true, sample:person ? undefined : copySample(db,root,id) };
+  }
+
+  function complete(result, res, secret) {
+    if (result === 'daily') fail('This network has reached the limit of 3 new accounts in 24 hours.', 429);
+    if (result === 'full') fail('The demo is full', 409);
+    if (result?.signedIn) {
+      res.setHeader('Set-Cookie', cookie + '=' + secret + attributes);
+      if (owner && result.sample) void notify();
+    }
+  }
+
+  async function googleCallback(query, res, req) {
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
+    try {
+      const proof = await google.finish(db,query,req);
+      const {email,original} = address(proof.email);
+      const secret = token();
+      const result = immediate(db, () => signIn(email,{original,name:hide(proof.name),agreed:proof.agreed,google:true},ipOf(req),Date.now(),secret));
+      if (result === 'wrong') fail('Google sign-in failed.',401);
+      complete(result,res,secret);
+      res.appendHeader('Set-Cookie',google.clear);
+      res.writeHead(303,{Location:result.sample ? '/?sample='+result.sample : '/'}).end();
+    } catch (error) {
+      if (!error.user) throw error;
+      if (error.status===409) return res.writeHead(303,{Location:'/?full'}).end();
+      const message = error.status===429 ? error.message : 'Google sign-in failed. Try again or use an email code.';
+      res.writeHead(error.status || 401,{'Content-Type':'text/html; charset=utf-8'})
+        .end('<meta name="viewport" content="width=device-width"><p role="alert" style="color:#ad2318">' + message + '</p><a href="/">Back to the demo</a>');
+    }
+  }
+
   async function login(route, input, res, req) {
     const started = Date.now();
     const body = hideObject(input);
+    if (route === 'api/auth/google') return google.start(db,res,body);
     const { email, original } = address(body.email);
     const ip = ipOf(req);
     const kind = route.endsWith('/waitlist') ? 'wait' : route.endsWith('/send-verification-otp') ? 'send' : 'guess';
@@ -244,25 +338,33 @@ export async function demoStore(data, options) {
       const now = Date.now();
       if (!rate(kind, email, ip, now)) return 'pause';
       db.prepare('DELETE FROM codes WHERE expires<=?').run(now);
-      db.prepare('DELETE FROM session WHERE expiresAt<=?').run(now);
       if (kind === 'wait') {
         if (db.prepare('SELECT count(*) n FROM waiting').get().n >= 5000) return 'waiting';
         db.prepare('INSERT OR IGNORE INTO waiting VALUES(?,?,?)').run(email, original, now); // when they agreed
         return;
       }
-      const person = db.prepare('SELECT * FROM people WHERE email=?').get(email);
       if (kind === 'send') {
-        db.prepare('DELETE FROM mailAttempts WHERE at<=?').run(now - 1440 * minute);
-        if (db.prepare('SELECT count(*) n FROM mailAttempts').get().n >= mail.limit) return 'mailLimit';
+        // A network that has made three accounts today gets no code for a new address, so a fourth
+        // sign-up stops here. Someone who already has an account still gets theirs. The reply is the
+        // same for both, so it never says which addresses have accounts.
+        const limited = daily(ip,now);
+        const person = db.prepare('SELECT original FROM people WHERE email=?').get(email);
+        if (!mailAvailable(now)) return 'mailLimit';
         if (mail.resend) { // real emails are few, so one network cannot use up everyone's
           const { hits } = db.prepare(`INSERT INTO limits VALUES(?,?,1)
             ON CONFLICT(scope) DO UPDATE SET hits=hits+1 RETURNING hits`).get('mail/day/ip/' + ip, now + 1440 * minute);
           if (hits > 10) return 'mailNetwork';
         }
+        if (limited && !person) {
+          // Keep a code nobody can know, so wrong guesses are counted and paused just as for a real one.
+          db.prepare('INSERT OR REPLACE INTO codes VALUES(?,?,?,?,?,?,?,0)')
+            .run(email, ip, original, name, now, hash(token()), now + 10 * minute);
+          return { limited };
+        }
         db.prepare('INSERT INTO mailAttempts VALUES(?)').run(now);
         db.prepare('INSERT OR REPLACE INTO codes VALUES(?,?,?,?,?,?,?,0)')
           .run(email, ip, original, name, now, hash(otp), now + 10 * minute);
-        return { to:person?.original ?? original };
+        return { to:person?.original ?? original, limited };
       }
       const code = db.prepare('SELECT * FROM codes WHERE email=? AND visitor=?').get(email, ip);
       if (!code || code.digest !== hash(String(body.otp)) || code.original.toLowerCase() !== original.toLowerCase()) {
@@ -273,27 +375,17 @@ export async function demoStore(data, options) {
         return 'wrong';
       }
       db.prepare('DELETE FROM codes WHERE email=? AND visitor=?').run(email, ip);
-      if (person && (person.role !== 'edit' || !person.confirmed)) return 'wrong';
-      const id = person?.id ?? randomUUID();
-      if (!person) {
-        db.prepare('DELETE FROM confirmations WHERE at<=?').run(now - 1440 * minute);
-        if (db.prepare('SELECT count(*) n FROM confirmations WHERE visitor=?').get(ip).n >= 3) return 'daily';
-        if (!db.prepare('UPDATE demo SET confirmed=confirmed+1 WHERE confirmed<100').run().changes) return 'full';
-        db.prepare('INSERT INTO confirmations VALUES(?,?)').run(ip, now);
-        db.prepare(`INSERT INTO people(id,email,name,original,terms,agreed,confirmed,role)
-          VALUES(?,?,?,?,'draft-1',?,?,'edit')`).run(id, email, code.name, code.original, code.agreed, now);
-      }
-      db.prepare('INSERT INTO session VALUES(?,?,?)').run(hash(secret), id, now + 24 * 60 * minute);
-      return { signedIn: true };
+      return signIn(email,code,ip,now,secret);
     });
     let failed = false;
     if (result?.to) {
-      try { await mail.send(outbox, result.to, otp); }
-      catch (error) {
+      const sent = Promise.resolve().then(() => mail.send(outbox, result.to, {otp})).catch(error => {
         failed = true;
         console.error(error.name === 'TimeoutError' ? 'Mail timed out' : 'Mail delivery failed');
         db.prepare('DELETE FROM codes WHERE email=? AND visitor=? AND digest=?').run(email,ip,hash(otp));
-      }
+      });
+      // On a capped network the reply takes the same time whether or not a code goes out.
+      if (!result.limited) await sent;
     }
     await delay(Math.max(0, started + 100 - Date.now()));
     if (failed) fail('We could not send the code. Try again in a minute.', 503);
@@ -301,15 +393,13 @@ export async function demoStore(data, options) {
     if (result === 'mailNetwork') fail('This network has asked for 10 codes in 24 hours. Try again tomorrow.', 429);
     if (result === 'pause') fail('Wait a few minutes before trying again.', 429);
     if (result === 'wrong') fail('Check the code or ask for another one.', 401);
-    if (result === 'daily') fail('This network has reached the limit of 3 new accounts in 24 hours.', 429);
     if (result === 'waiting') fail('The waiting list is full too. Please look again later.', 409);
-    if (result === 'full') fail('The demo is full', 409);
-    if (result?.signedIn) res.setHeader('Set-Cookie', cookie + '=' + secret + attributes);
-    return { success: true };
+    complete(result,res,secret);
+    return { success: true, ...(result?.limited && {limited:true}), ...(result?.sample && {sample:result.sample}) };
   }
   return {
-    db, auth, lookup, login, root, hit, watch, report, erase, blocked,
-    resend:mail.resend,
+    db, auth, lookup, login, root, hit, watch, report, erase, blocked, full,
+    resend:mail.resend, google:!!google, googleCallback,
     stopAI() {
       stopping = true;
       for (const controller of calls) controller.abort();
@@ -331,6 +421,6 @@ export async function demoStore(data, options) {
         }
       }};
     },
-    close() { worker.stop(); db.close(); release(); releaseMail(); },
+    close() { clearInterval(notices); worker.stop(); db.close(); release(); releaseMail(); releaseGoogle(); },
   };
 }

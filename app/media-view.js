@@ -96,7 +96,7 @@ export function compareCode(items,url) {
   return panels
 }
 
-export function fileView(item,src) {
+export function fileView(item,src,cover) {
   const {view,label}=media(item)
   const panel=filePanel(item,src)
   if(view==='audio'||view==='video') {
@@ -106,18 +106,19 @@ export function fileView(item,src) {
     else player.src=src
     panel.append(player)
   } else if(view==='pdf'&&inside()) {
+    if(cover) panel.append(cover)
     panel.append(row(el('span','page-icon'),compact('PDFs can’t open inside this preview. In the app, they open right here.')))
   } else if(view==='pdf') {
     const open=Object.assign(el('a','','Open in a new tab'),{target:'_blank',rel:'noopener noreferrer'})
     if(src.bind) src.link(open)
     else open.href=src
-    panel.append(row(el('span','page-icon'),open))
+    panel.append(row(cover&&navigator.pdfViewerEnabled?box('pdf-cover',cover):el('span','page-icon'),open))
     if(navigator.pdfViewerEnabled) {
       const frame=Object.assign(el('iframe','pdf'),{title:item.name||item.part})
       if(src.bind) src.bind(frame,{failed:()=>failed(panel)})
       else frame.src=src
       panel.append(frame)
-    }
+    } else if(cover) panel.append(cover)
   } else if(view==='csv') {
     table(panel,src).catch(()=>failed(panel))
   } else if(view==='code') {

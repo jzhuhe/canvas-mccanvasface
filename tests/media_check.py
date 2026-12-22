@@ -53,13 +53,64 @@ def samples(page, home):
         audio.setparams((1, 2, 8000, 0, 'NONE', ''))
         audio.writeframes(b''.join(struct.pack('<h', int(12000 * math.sin(i / 6))) for i in range(24000)))
     for ext, text in {
-        'html': '<h1>Sample page</h1>',
+        'html': '<style>body{background:teal}</style><h1>Sample page</h1>',
         'svg': '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="teal"/></svg>',
         'txt': 'Sample text', 'url': '[InternetShortcut]\nURL=https://example.invalid/',
         'csv': 'Name,Words\r\n"Lee, Joe","one\ntwo"\r\n' + 'A,B\n' * 201,
         'pptx': 'Presentation', 'docx': 'Document'
     }.items():
         (home / ('sample.' + ext)).write_bytes(text.encode())  # exact line endings on Windows too
+
+
+def check_phone_preview(page, title):
+    expect(page.frame_locator('iframe:visible').get_by_text(title, exact=True)).to_be_visible()
+    frame = page.locator('.viewport:visible').bounding_box()
+    assert frame['width'] >= 360
+    # Measure paint, not the iframe box. The broken version had the correct
+    # bounding box but painted only the left half at device scale factor 2.
+    patch = page.screenshot(clip=dict(x=frame['x'] + frame['width'] - 8, y=frame['y'] + 100, width=4, height=4))
+    rgb = page.evaluate("""async bytes => {
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type:'image/png'}))
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      return Array.from(ctx.getImageData(2,2,1,1).data).slice(0,3)
+    }""", list(patch))
+    assert rgb == [0, 128, 128], rgb
+
+
+def matching_names(page, url, demo):
+    page.goto(url + ('/?demo' if demo else '/'))
+    button = lambda name: page.get_by_role('button', name=name, exact=True).first
+    button('New board').click()
+    page.get_by_label('Board name', exact=True).fill('Matching names')
+    button('Create board').click()
+    page.locator('.canvas').evaluate("""async (canvas, pdf) => {
+      const dataTransfer = new DataTransfer(), image = document.createElement('canvas')
+      image.width = 25
+      const blob = await new Promise(resolve => image.toBlob(resolve))
+      const add = (body,name,type) => dataTransfer.items.add(new File([body],name,{type}))
+      add('<h1>Test page</h1>', 'drop.html', 'text/html')
+      add(blob, 'drop.png', 'image/png')
+      add(blob, 'slides.png', 'image/png')
+      add(new Uint8Array(pdf), 'slides.pdf', 'application/pdf')
+      canvas.dispatchEvent(new DragEvent('drop', {dataTransfer,bubbles:true,cancelable:true}))
+    }""", list(pdf()))
+    names = page.get_by_label('Part name', exact=True)
+    expect(names).to_have_count(4)
+    assert names.nth(0).input_value() != names.nth(1).input_value()
+    button('Save version').click()
+    card = page.locator('.card')
+    expect(card.locator('.mosaic .thumb')).to_have_count(3)
+    card.click()
+    card.click()
+    tiles = page.locator('.part-tile')
+    expect(tiles).to_have_count(3)
+    expect(tiles.locator('img')).to_have_count(3)
+    widths = tiles.locator('img').evaluate_all('imgs=>Promise.all(imgs.map(async img=>{await img.decode();return img.naturalWidth}))')
+    assert widths[0] != 25 and widths[1:] == [25, 25], widths
+    button('slides').click()
+    expect(page.locator('.media:visible a[download]')).to_have_attribute('download', 'slides.pdf')
+    expect(page.locator('.media:visible .picture img')).to_be_visible()
 
 
 def check(page, url, home, width, demo):
@@ -104,6 +155,8 @@ def check(page, url, home, width, demo):
                 assert event.value.path().read_bytes() == path.read_bytes()
             work = page.locator('.work')
             expect(work.locator(view)).to_be_visible()
+            if ext == 'html' and width == 390:
+                check_phone_preview(page, 'Sample page')
             if ext not in ('html', 'svg', 'txt', 'url'):
                 expect(work.locator('a[download]')).to_have_attribute('download', path.name)
             if ext == 'pdf':
@@ -195,6 +248,8 @@ def launch_board(page, url, home, width):
     page.locator('.parts-grid').screenshot(path=home / f'grid-{width}.png')
     button('Dashboard').click()
     expect(page.locator('iframe[title="Dashboard"]:visible')).to_have_count(1)
+    if width == 390:
+        check_phone_preview(page, 'Dashboard')
     expect(tiles.first).to_be_hidden()
     button('All parts').click()
     expect(picker).to_have_value('')
@@ -209,9 +264,13 @@ def main():
     try:
         url = server.stdout.readline().split()[-1]
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel='chrome')
             for width in (390, 1440):
-                page = browser.new_page(viewport={'width': width, 'height': 900}, is_mobile=width == 390, has_touch=width == 390)
+                # Desktop Chrome pretending to be a phone at scale 2 paints a sandboxed frame from another
+                # process at half width. That is the pretend screen, not the app (a real scale shows it whole),
+                # so the phone pass keeps those frames in the page's own process and measures the app's layout.
+                browser = pw.chromium.launch(channel='chrome', args=['--disable-features=IsolateSandboxedIframes'] if width == 390 else [])
+                page = browser.new_page(viewport={'width': width, 'height': 900}, is_mobile=width == 390,
+                                        device_scale_factor=2 if width == 390 else 1, has_touch=width == 390)
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 if width == 390:
@@ -221,6 +280,7 @@ def main():
                 launch_board(page, url, home, width)
                 for demo in (False, True):
                     try:
+                        matching_names(page, url, demo)
                         check(page, url, home, width, demo)
                     except Exception:
                         page.screenshot(path=str(home / 'failed.png'))
@@ -228,7 +288,7 @@ def main():
                         raise
                     assert not errors, errors
                 page.close()
-            browser.close()
+                browser.close()
     finally:
         server.terminate()
         server.wait()

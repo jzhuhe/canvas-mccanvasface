@@ -1,4 +1,4 @@
-import {append, upgrade, checkNote, newId, makeEvent} from './core.js'
+import {append, upgrade, checkNote, newId, makeEvent, resultTitle} from './core.js'
 import {jobsFor, transition, waiting} from './jobs.js'
 import {prepared, saved, summary, revisionArgs} from './prepare.js'
 import {media} from './media.js'
@@ -87,7 +87,7 @@ export function createMemoryStore(sample) {
           act(id,'version.add',{
             ...result, requestId:r.id,
             summary:[result.summary,sample.guide].filter(Boolean).join(' '),
-            title:result.title + (n>=2 ? ' ('+(n+1)+')' : '')
+            title:resultTitle(board,result.title,r.type==='combine'&&r.count>1)
           },undefined,'Sample result')
         }
         if(n+1<r.count) schedule(id, requestId, board, 360)

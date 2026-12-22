@@ -436,6 +436,9 @@ test('only the app can let a saved page use the internet, and a page opened on i
   assert.match(shown, /<p>Hi$/);
   assert.match(await rules(url, { 'Sec-Fetch-Dest': 'document' }), /^default-src 'none'; frame-src 'self'/);
   assert.match(await rules('/'), /frame-src 'self'; frame-ancestors 'none'/);
+  // Sample pages in /?demo are kept in the tab. Only that address may frame them, and still nothing from the network.
+  assert.match(await rules('/?demo'), /^frame-src 'self' data: blob:; frame-ancestors 'none'$/);
+  assert.match(await rules('/main.js?demo'), /^frame-src 'self'; frame-ancestors 'none'$/);
 });
 
 test('a change is asked for again when loading it failed', async t => {

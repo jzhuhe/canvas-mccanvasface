@@ -351,7 +351,8 @@ test('each route has an explicit rule and a live example for every role', async 
     request:3, manifest:3, people:4, share:4, archive:4, preview:4, limit:4 };
   const users = ['stranger','view','comment','edit','owner'];
   assert.equal(teamRoutes.length, examples.size);
-  assert.deepEqual(demoRoutes, [['GET','health','public'],['POST','api/auth/waitlist','public'],['POST','api/report','public'],
+  assert.deepEqual(demoRoutes, [['GET','health','public'], ['POST','api/auth/google','public'],
+  ['GET','api/auth/google/callback','public'],['POST','api/auth/waitlist','public'],['POST','api/report','public'],
     ['DELETE','api/account','account'],['GET','api/boards/:board/download','read'],['GET','terms.html','app'],['GET','privacy.html','app']]);
   assert.deepEqual(demoPageRoutes,[['POST','page/:ticket/*','ticket']]);
   for (const [method, path] of demoRoutes)

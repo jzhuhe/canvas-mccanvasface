@@ -1,4 +1,5 @@
 import {fileView} from '../media-view.js'
+import {tileItems,pdfCover} from '../media.js'
 import * as core from '../core.js'
 import {el,box,button,field,toggle,select,date,phone,markdown,link,row,title,primary,para,compact,thumbnail} from '../ui.js'
 import {sharedNotes} from '../share.js'
@@ -6,7 +7,9 @@ import {sharedNotes} from '../share.js'
 export function createVersionScreen({canEdit,canComment,store,app,screens,screen,drafts,find,url,open,back,demo,sheet,closeAll,failure,inTurn,run,act,redraw}) {
   function display(node,item) {
     const src=url(item)
-    if(src.bind) src.bind(node,{failed:()=>node.replaceWith(compact('Could not load this file. Reopen the version to try again.'))})
+    // Only the built-in sample has inline HTML. Saved pages always use tickets.
+    if(store.guest&&item.kind==='page') node.srcdoc=decodeURIComponent(src.slice(src.indexOf(',')+1)).replace('href="#','href="about:srcdoc#')
+    else if(src.bind) src.bind(node,{failed:()=>node.replaceWith(compact('Could not load this file. Reopen the version to try again.'))})
     else node.src=src
   }
   function details(v) {
@@ -62,7 +65,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
       for(const n of v.notes) {
         const item=v.items.find(i=>i.id===n.itemId)
         parent.append(box('note',store.team?row(store.team.credit(n.by),compact((item?item.part+', ':'')+date(n.at))):compact((item?item.part+', ':'')+n.by+', '+date(n.at)),para(n.text),
-          (!store.team||n.by===app.info.name)&&row(button('Edit note',()=>{draft.editing=n.id;draft.edited=draft.was=n.text;keep();draw();parent.querySelector('textarea').focus()}),
+          (!store.team||n.mine)&&row(button('Edit note',()=>{draft.editing=n.id;draft.edited=draft.was=n.text;keep();draw();parent.querySelector('textarea').focus()}),
             button('Remove note',()=>save('note.hide',{noteId:n.id},n.id===draft.editing)))))
       }
     }
@@ -98,7 +101,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     })
   }
   const pages=new Set() // the saved pages on this screen
-  function content(i) {
+  function content(i,items=[]) {
     if(i.kind==='text') {
       const text=markdown(i.text)
       if(app.viewing) for(const a of text.querySelectorAll('a')) a.replaceWith(a.textContent+' ('+a.href+')')
@@ -106,7 +109,10 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     }
     if(app.viewing&&i.kind==='link') return box('stack',i.name&&el('strong','',i.name),para(i.url))
     if(i.kind==='link') return link(i.name||i.url,i.url)
-    if(i.kind==='file') return fileView(i,url(i))
+    if(i.kind==='file') {
+      const cover=pdfCover(i,items)
+      return fileView(i,url(i),cover&&content(cover))
+    }
     if(i.kind==='image') {
       const img=Object.assign(el('img'),{alt:i.part})
       display(img,i)
@@ -114,7 +120,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     }
     const frame=el('iframe')
     frame.title=i.part
-    frame.setAttribute('sandbox','allow-scripts')
+    frame.setAttribute('sandbox',store.guest?'':'allow-scripts')
     frame.referrerPolicy='no-referrer'
     display(frame,i)
     const said=compact('')
@@ -177,12 +183,14 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
       if(small) controls.append(button(active?'Stop using page':'Use this page',()=>{active=!active;adjust()}))
       if(!store.team&&!demo()&&!online()) controls.append(button('Let it use the internet',()=>{still=true;since=Date.now();said.textContent='';frame.setAttribute('sandbox','allow-scripts');frame.src=url(i)+'?online=1';adjust()},'plain'),
         i.online&&compact('This page asks for fonts, pictures or code from the internet, so it may look wrong until you allow it.')||'')
-      const width=mobile?390:1200
-      const scale=Math.min(1,viewport.clientWidth/width)
-      frame.style.width=width+'px'
-      frame.style.transform='scale('+scale+')'
-      viewport.style.height=(mobile?760:800)*scale+'px'
-      frame.style.height=(mobile?760:800)+'px'
+      // Lay phone pages out at their actual CSS width. Only a simulated computer
+      // needs a larger layout scaled down to fit the available space.
+      const scale=mobile?1:Math.min(1,viewport.clientWidth/1200)
+      frame.style.width=mobile?'min(100%, 390px)':'1200px'
+      frame.style.transform=scale===1?'none':'scale('+scale+')'
+      const height=mobile?760:800
+      viewport.style.height=height*scale+'px'
+      frame.style.height=height+'px'
     }
     page.observer=new ResizeObserver(adjust)
     page.observer.observe(viewport)
@@ -190,7 +198,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
   }
   function changes(v) {
     const label='Changes for the next version',id=v.id
-    const own=n=>!n.itemId&&n.by===(store.team?app.info.name:'You')
+    const own=n=>!n.itemId&&(store.team?n.mine:n.by==='You')
     let note=v.notes.findLast(own),timer,saving,dirty=false
     const status=compact('')
     status.role='status'
@@ -247,6 +255,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     const all=primary('Mark all reviewed',()=>mark(true))
     all.disabled=core.reviewState(v).state==='reviewed'
     function mark(on,itemIds) {
+      if(store.guest) return store.guest(sheet)
       inTurn(async()=>{await act('review.set',{id:v.id,on,itemIds});redraw()})
     }
     const sources=row('From',...v.parents.map(id=>button(find(id).label,()=>open(find(id)))))
@@ -259,8 +268,8 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
       const receipt=screens.receipt(v)
       if(receipt) infoBox.append(receipt)
     }
-    if(app.viewing?.state.notes||store.team&&!canComment()&&v.notes.length) infoBox.append(sharedNotes(v,store.team))
-    const header=el('header','',back(),el('strong','grow truncate',v.label+' '+v.title),prev,next)
+    if(app.viewing?.state.notes||(store.guest||store.team&&!canComment())&&v.notes.length) infoBox.append(sharedNotes(v,store.team))
+    const header=el('header','',back(),el('strong','grow truncate',v.label+' '+v.title),store.contact?.(),prev,next)
     const work=retain?screen.querySelector('.work'):box('work')
     const scroll=retain?work.parentNode:box('scroll view-scroll',work)
     const side=el('aside','stack')
@@ -272,11 +281,11 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
       app.changes=null
       side.append(box('scroll stack',infoBox))
     }
-    const actions=canEdit()&&box('version-actions',...screens.decisions(v))
+    const actions=(canEdit()||store.guest)&&box('version-actions',...screens.decisions(v))
     if(phone()) {
       header.classList.add('mobile-nav')
-      if(canEdit()) side.append(actions)
-    } else if(canEdit()) header.append(actions)
+      if(actions) side.append(actions)
+    } else if(actions) header.append(actions)
     if(retain) {
       screen.querySelector('header').replaceWith(header)
       screen.querySelector('aside').replaceWith(side)
@@ -290,13 +299,14 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     if(multiple) options.unshift(['','All parts'])
     const parts=select('Part',options,part,show)
     const check=Object.assign(el('input'),{type:'checkbox'})
-    check.onchange=()=>mark(check.checked,[parts.value])
+    if(store.guest) check.onclick=e=>{e.preventDefault();store.guest(sheet)}
+    else check.onchange=()=>mark(check.checked,[parts.value])
     const reviewed=el('label','row',check,'Reviewed')
     const overview=button('← All parts',()=>{show('');parts.focus()},'','All parts')
     work.append(box('part-list',multiple&&overview,multiple?parts:title(v.items[0].part),!app.viewing&&reviewed))
     const grid=box('parts-grid')
     if(multiple) {
-      for(const item of v.items) {
+      for(const item of tileItems(v.items)) {
         const tile=button([thumbnail(item,url,v.items),el('strong','',item.part)],()=>{
           show(item.id)
           overview.focus()
@@ -307,7 +317,7 @@ export function createVersionScreen({canEdit,canComment,store,app,screens,screen
     }
     const articles=v.items.map(i=>{
       const source=find(i.from?.versionId)
-      const section=el('article','part',source&&button('From '+source.label,()=>open(source,i.from.itemId)),content(i))
+      const section=el('article','part',source&&button('From '+source.label,()=>open(source,i.from.itemId)),content(i,v.items))
       section.ariaLabel=i.part
       work.append(section)
       return section

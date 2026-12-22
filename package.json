@@ -9,5 +9,14 @@
     "test": "node tests/check.mjs --unit",
     "check": "node tests/check.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Jason Zhu He",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jzhuhe/canvas-mccanvasface.git"
+  },
+  "homepage": "https://github.com/jzhuhe/canvas-mccanvasface#readme"
 }

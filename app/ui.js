@@ -1,4 +1,4 @@
-import {media,readCSV} from './media.js'
+import {media,readCSV,pdfCover} from './media.js'
 
 export function el(tag,cls='',...children) {
   const node=document.createElement(tag)
@@ -213,7 +213,10 @@ export {cover} from './media.js'
 export function thumbnail(item,url,items=[]) {
   const frame=el('span','thumb')
   if(!item) return frame
-  if(item.kind==='page'||item.kind==='file') item=items.find(x=>x.kind==='image'&&x.part===item.part)||item
+  if(item.kind==='file') {
+    const picture=media(item).view==='pdf'?pdfCover(item,items):items.find(x=>x.kind==='image'&&x.part===item.part)
+    if(picture) item=picture
+  }
   if(item.kind==='image'||item.kind==='page') {
     const img=Object.assign(el('img'),{alt:'',draggable:false,decoding:'async'})
     const src=url(item)
