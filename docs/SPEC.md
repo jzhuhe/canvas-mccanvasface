@@ -5,7 +5,7 @@ See the [guide](GUIDE.md) for the file map and [plug contracts](PLUGS.md) for ot
 
 ## Ground rules
 
-- The free app uses Node 20 or later, plain ES modules and CSS. It needs no packages or build step. Keep the name in `app/config.js`.
+- The free app uses Node 22 or later, plain ES modules and CSS. It needs no packages or build step. Keep the name in `app/config.js`.
 - The seven modules under `app/screens/` share one app state through `main.js`. Use relative imports with extensions.
 - Keep saved parts intact. Branch to change their contents. Record edits to titles, summaries, notes, review marks and choices as new events.
 - Show plain English errors. Only errors marked `user: true` are safe to show directly.

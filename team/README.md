@@ -1,4 +1,4 @@
-﻿# Local team server
+# Local team server
 
 Run from the project root with Node 22.13 or later and the team dependencies installed. Use an empty temporary folder. Keep one server per folder.
 
