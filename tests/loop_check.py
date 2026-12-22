@@ -49,6 +49,10 @@ def check(context, url, library, phone):
         if action in ('Pick', 'Note'):
             press('More options')
         press(card(label) if action == 'Open' else action)
+        if action == 'Refine':
+            # On the board, Refine opens the card full size with its changes box ready. Refine there asks the AI.
+            expect(field('Changes for the next version')).to_be_focused()
+            press('Refine')
 
     def no_key():
         for page in context.pages:

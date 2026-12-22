@@ -232,6 +232,10 @@ export function project(person, events, jobs, { revision, history, at, lost }) {
       else dropped.delete(id);
     }
     if (actor !== person.id) continue;
+    if (op === 'note.add') {
+      const note = find(board, a.id)?.notes.find(n => n.id === a.noteId);
+      if (note) note.mine = true;
+    }
     if (op === 'review.set' || op === 'main.set' || op === 'version.status' && a.status !== 'open') {
       for (const id of op === 'version.status' ? a.ids || [a.id] : [a.id]) {
         const v = find(board, id);

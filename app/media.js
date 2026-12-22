@@ -21,6 +21,34 @@ export function mediaType(ext) {
   return Object.hasOwn(formats,ext)?formats[ext]:code.has(ext)?'text/plain':undefined
 }
 
+// Keep the original files individually available for review and export.
+// Only the grid and card combine a PDF with its matching picture.
+export function pdfCover(item,items) {
+  if(item.kind!=='file'||media(item).view!=='pdf') return
+  const stem=i=>(i.name||i.file?.split('/').pop()||i.part).replace(/\.[^.]+$/,'').toLowerCase()
+  return items.find(i=>i.kind==='image'&&stem(i)===stem(item))
+}
+
+export function tileItems(items) {
+  const covers=new Set(items.map(item=>pdfCover(item,items)))
+  return items.filter(item=>!covers.has(item))
+}
+
+// Use extensions to distinguish files in the same drop, in either order.
+export function appendFiles(items,added) {
+  const tiles=new Set(tileItems([...items,...added]))
+  const counts=new Map()
+  for(const {part} of tiles) counts.set(part,(counts.get(part)||0)+1)
+  for(const item of added) {
+    if(tiles.has(item)&&counts.get(item.part)>1) {
+      item.part=item.name
+      let n=1
+      while(items.some(i=>i.part===item.part)) item.part=item.name+' '+(++n)
+    }
+    items.push(item)
+  }
+}
+
 export function media({name,file,type=''}) {
   const ext=/\.([^./\\]+)$/.exec(name||file||'')?.[1].toLowerCase()
   const known=Object.hasOwn(formats,ext)&&formats[ext]

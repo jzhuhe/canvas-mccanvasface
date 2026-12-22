@@ -16,7 +16,7 @@ import { busy } from './ledger.mjs';
 import { demoStore } from './demo.mjs';
 import { accounts, emailOf } from './accounts.mjs';
 import { affected, checkChange, clean, denied, may, missing, project, roles } from './boards.mjs';
-import { pages, token } from './pages.mjs';
+import { pages, sharedPort, token } from './pages.mjs';
 
 const shared = JSON.parse(await readFile(new URL('../docs/demo-files.json', import.meta.url), 'utf8'));
 const assets = new Set(['index.html', 'team.js', 'tickets.js', 'store-http.js',
@@ -38,7 +38,8 @@ const extra = [
   ['POST', 'api/boards/:board/ticket', 'ticket'],
   ['POST', 'api/boards/:board/preview', 'preview'],
 ];
-export const demoRoutes = [['GET','health','public'], ['POST', 'api/auth/waitlist', 'public'], ['POST','api/report','public'],
+export const demoRoutes = [['GET','health','public'], ['POST','api/auth/google','public'],
+  ['GET','api/auth/google/callback','public'], ['POST', 'api/auth/waitlist', 'public'], ['POST','api/report','public'],
   ['DELETE','api/account','account'], ['GET','api/boards/:board/download','read'],
   ['GET','terms.html','app'], ['GET','privacy.html','app']];
 export const teamRoutes = [...extra, ...routes];
@@ -60,34 +61,49 @@ function publicOrigin(value) {
   return url.origin;
 }
 
+function demoLinks(env) {
+  const links = new URLSearchParams();
+  function add(name, value) {
+    if (!URL.canParse(value) || new URL(value).protocol !== 'https:') fail('Use HTTPS for demo links.');
+    links.set(name, value);
+  }
+  add('repo', env.STUDIO_DEMO_REPO_URL || 'https://github.com/jzhuhe/canvas-mccanvasface');
+  if (env.STUDIO_DEMO_CONTACT_URL) add('contact', env.STUDIO_DEMO_CONTACT_URL);
+  return links;
+}
+
 export async function startTeam({ data, owner, demo, host = process.env.STUDIO_DEMO_HOST ?? '127.0.0.1',
-  port = 0, pagePort = 0, ttl = 60000 } = {}) {
+  port = 0, samePort = false, pagePort = 0, ttl = 60000 } = {}) {
   const key = process.env.STUDIO_DEMO_KEY, resendKey = process.env.STUDIO_DEMO_RESEND_KEY;
+  const googleId = process.env.STUDIO_DEMO_GOOGLE_ID, googleSecret = process.env.STUDIO_DEMO_GOOGLE_SECRET;
+  delete process.env.STUDIO_DEMO_GOOGLE_ID;
+  delete process.env.STUDIO_DEMO_GOOGLE_SECRET;
   delete process.env.STUDIO_DEMO_KEY;
   delete process.env.STUDIO_DEMO_RESEND_KEY;
   if (demo) {
     const env = process.env;
     demo = { publicURL:env.STUDIO_DEMO_PUBLIC_URL, pageURL:env.STUDIO_DEMO_PAGE_URL,
-      proxyHeader:env.STUDIO_DEMO_PROXY_HEADER, ...demo, key, resendKey };
+      proxyHeader:env.STUDIO_DEMO_PROXY_HEADER, ...demo, key, resendKey, googleId, googleSecret, links:demoLinks(env) };
     if (demo.proxyHeader) validateHeaderName(demo.proxyHeader);
   }
   if (!data) fail('Choose a separate team folder with --data.');
   if (!demo) process.env.STUDIO_AI_FAKE = '1';
   const publicURL = publicOrigin(demo?.publicURL);
   const pageURL = publicOrigin(demo?.pageURL);
-  if (!!publicURL !== !!pageURL || publicURL && new URL(publicURL).hostname.replace(/\.$/,'') === new URL(pageURL).hostname.replace(/\.$/,''))
+  if (samePort && !pageURL || !!publicURL !== !!pageURL || publicURL && new URL(publicURL).hostname.replace(/\.$/,'') === new URL(pageURL).hostname.replace(/\.$/,''))
     fail('Use separate HTTPS addresses for the demo and saved pages.');
   if (host !== '127.0.0.1' && (!host || !demo || !publicURL || !demo.proxyHeader))
     fail('Public binding requires demo mode, separate HTTPS addresses and a proxy header.');
-  const server = httpServer(who, publicURL, busy, demo && (() => ready));
+  const app = httpServer(who, publicURL, busy, demo && (() => ready));
   let store, site, ready = false;
+  const server = samePort ? sharedPort(app, pageURL, () => ready && site) : app;
   const listenURL = await listen(server, port, host);
   const baseURL = publicURL ?? listenURL;
   let pageListenURL;
   try {
-    store = demo ? await demoStore(data, demo) : await accounts(data, baseURL, owner);
+    store = demo ? await demoStore(data, demo, baseURL) : await accounts(data, baseURL, owner);
     site = pages(store.db, Math.max(1, Math.min(60000, ttl)), baseURL, pageURL, demo && store);
-    pageListenURL = await listen(site.server, pagePort, host);
+    pageListenURL = samePort ? listenURL : await listen(site.server, pagePort, host);
   } catch (error) {
     server.close();
     store?.close();
@@ -163,7 +179,9 @@ export async function startTeam({ data, owner, demo, host = process.env.STUDIO_D
       created(id) {
         if (!demo && user.role !== 'owner') db.prepare('INSERT INTO access VALUES(?,?,?)').run(id, user.id, 'edit');
       },
-      info: () => ({ mode: 'team', ...user, ...(demo && { demo: true }) }),
+      info: () => ({ mode: 'team', ...user, ...(demo && { demo: true,
+        sample: db.prepare(`SELECT board FROM usage WHERE person=? AND board LIKE 'sample-%'
+          AND board NOT IN (SELECT board FROM removals WHERE version='')`).get(user.id)?.board }) }),
       notes: id => boardFor(user, id).notes || allows('note.add', id),
       project: (...args) => project(person, ...args),
       ticketView: (...args) => project({ ...person, forTicket: true }, ...args),
@@ -254,7 +272,6 @@ export async function startTeam({ data, owner, demo, host = process.env.STUDIO_D
     if (!ready) fail('Server is stopping.', 503);
     if (headers.host !== new URL(baseURL).host ||
         publicURL && headers.origin && headers.origin !== publicURL) denied();
-    if (demo) store.hit(req);
     const custom = matchRoute(extra, method, parts) || (demo && matchRoute(demoRoutes, method, parts));
     if ((custom || common)?.[2] === 'app' && may(null, 'app')) {
       const file = parts.join('/');
@@ -269,13 +286,24 @@ export async function startTeam({ data, owner, demo, host = process.env.STUDIO_D
         }
         return {appOnly:true};
       }
-      if (!assets.has(file)) missing();
+      if (!assets.has(file) && !(demo && shared.includes(file))) missing();
       res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; frame-src " + site.address());
-      if (file !== 'index.html') return { appOnly: true };
+      if (file !== 'index.html') {
+        if (demo) res.setHeader('Cache-Control','public, max-age=60, must-revalidate');
+        return { appOnly: true };
+      }
       const html = await readFile(new URL('../app/index.html', import.meta.url), 'utf8');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(html.replace(/<script type="module">[\s\S]*?<\/script>/, '<script type="module" src="./team.js' + (demo ? '?demo' + (store.resend ? '&email' : '') : '') + '"></script>'));
+      const settings = demo ? '?demo' + (store.resend ? '&email' : '') + (store.google ? '&google' : '') +
+        (store.full() ? '&full' : '') + '&' + demo.links : '';
+      res.end(html.replace(/<script type="module">[\s\S]*?<\/script>/, '<script type="module" src="./team.js' + settings + '"></script>'));
       return;
+    }
+    if (demo) store.hit(req);
+    if (demo && custom?.[1].startsWith('api/auth/google')) {
+      if (!store.google) missing();
+      // The provider redirects the browser here from a different site.
+      if (method === 'GET') return store.googleCallback(new URLSearchParams(query), res, req);
     }
     if (headers.origin && headers.origin !== baseURL ||
         headers['sec-fetch-site'] && headers['sec-fetch-site'] !== 'same-origin' ||
@@ -388,21 +416,21 @@ export async function startTeam({ data, owner, demo, host = process.env.STUDIO_D
     ready = false;
     store.stopAI?.();
     for (const { user } of sessions.values()) revoke(user);
-    await Promise.all([server, site.server].map(s => new Promise(resolve => s.close(resolve))));
+    await Promise.all([server, site.server].filter(s => s.listening).map(s => new Promise(resolve => s.close(resolve))));
     store.close();
   } };
 }
 
 export async function launch(args, local = {}) {
   const fields = ['host','mailLimit','data','owner','name','port','pagePort','ttl','publicURL','pageURL'];
-  const { values } = parseArgs({ args, options: { demo: { type: 'boolean' },
+  const { values } = parseArgs({ args, options: { samePort: { type:'boolean' }, demo: { type: 'boolean' },
     ...Object.fromEntries(fields.map(k => [k, { type: 'string' }])) } });
   if (values.demo) for (const field of fields) {
     const name = field.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
     values[field] ??= process.env['STUDIO_DEMO_' + name];
   }
   const demo = values.demo && { publicURL: values.publicURL, pageURL: values.pageURL, mailLimit: values.mailLimit, ...local };
-  const team = await startTeam({ demo, host: values.host, data: values.data, ttl: Number(values.ttl) || 60000,
+  const team = await startTeam({ demo, samePort: values.samePort, host: values.host, data: values.data, ttl: Number(values.ttl) || 60000,
     port: Number(values.port ?? 4750), pagePort: Number(values.pagePort ?? 4751),
     owner: values.owner && { email: values.owner, name: values.name } });
   if (demo) {

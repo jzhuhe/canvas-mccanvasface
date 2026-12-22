@@ -19,7 +19,7 @@ export function createCompareScreen({store,canEdit,app,screens,screen,combos,fin
       for(const player of work.querySelectorAll('audio,video')) if(player!==event.target) player.pause()
     },true)
     const ids=versions.map(v=>v.id),picks=[]
-    screen.append(el('header','',back(),title('Compare'),canEdit()&&primary('Combine these',()=>screens.together('combine',ids))),top,switcher,work)
+    screen.append(el('header','',back(),title('Compare'),store.contact?.(),canEdit()&&primary('Combine these',()=>screens.together('combine',ids))),top,switcher,work)
     versions.forEach((v,k)=>{
       const selector=select(k?'Right version':'Left version',app.board.versions.map(x=>[x.id,x.label+' '+x.title]),v.id,id=>{
         if(id===ids[1-k]) ids[1-k]=ids[k]
@@ -82,7 +82,7 @@ export function createCompareScreen({store,canEdit,app,screens,screen,combos,fin
       tabs.replaceChildren(toggle('Choose',!show,()=>switchTab(false)),toggle('Preview',show,()=>switchTab(true)))
     }
     if(phone()) switchTab(false)
-    screen.append(el('header','',back(),title('Combine'),tabs),box('combine',chooser,preview))
+    screen.append(el('header','',back(),title('Combine'),store.contact?.(),tabs),box('combine',chooser,preview))
     const parents=versions.map(v=>v.id)
     function update() {
       const pos=preview.scrollTop
@@ -130,7 +130,7 @@ export function createCompareScreen({store,canEdit,app,screens,screen,combos,fin
     }
     update()
     screen.append(el('footer','',primary('Save combined version',()=>screens.addVersion(()=>({parents,items:core.combineItems(app.board,choices),
-      title:'Combined '+versions.map(v=>v.label).join(' and ')}))),
+      title:core.resultTitle(app.board,'Combined '+versions.map(v=>v.label).join(' and '))}))),
       button('Refine',()=>screens.ask(sheet('Refine together').body,versions,choices))))
   }
   return {compare,combine}

@@ -65,6 +65,9 @@ def check(width, height, port):
             # ask, answer from the command line, watch it arrive
             hit(card('1A'))
             hit('Refine')
+            # On the board, Refine opens the card full size with its changes box ready. Refine there asks the AI.
+            expect(g.get_by_label('Changes for the next version', exact=True)).to_be_focused()
+            hit('Refine')
             g.get_by_label('How many versions', exact=True).select_option('1')
             g.get_by_label('What to change', exact=True).fill('Make it green')
             hit('Create versions')

@@ -26,12 +26,16 @@ function parse() {
   const { values, positionals: [command, ...args] } = parseArgs({
     allowPositionals: true,
     options: {
-      library: string, json: { type: 'boolean' }, title: string, summary: string,
+      help: { type: 'boolean' }, library: string, json: { type: 'boolean' }, title: string, summary: string,
       by: string, parent: repeated, request: string, part: repeated,
     },
   });
-  if (!Object.hasOwn(usage, command)) fail(`Choose a command with node studio.mjs\n${Object.entries(usage)
-    .map(([cmd, syntax]) => `  ${cmd} ${syntax}`).join('\n')}`);
+  if (values.help || !command || !Object.hasOwn(usage, command)) {
+    const help = `Choose a command with node studio.mjs\n${Object.entries(usage)
+    .map(([cmd, syntax]) => `  ${cmd} ${syntax}`).join('\n')}`;
+    if (values.help || !command) return { help };
+    fail(help);
+  }
   const options = command === 'add' ? ['title', 'summary', 'by', 'parent', 'request', 'part']
     : command === 'take' ? ['by'] : command === 'show' ? ['json'] : [];
   const counts = { boards: [0], take: [2], retry: [2], new: [1], show: [1], requests: [0, 1], note: [3], watch: [0, 1] };
@@ -68,7 +72,7 @@ function requestLine(board, r, job) {
 }
 
 function show(board, jobs) {
-  printLine(`${board.title}  (${board.id})\nMain — ${find(board, board.mainId)?.label || 'none'}`);
+  printLine(`${board.title}  (${board.id})\nMain: ${find(board, board.mainId)?.label || 'none yet'}`);
   for (const v of board.versions) {
     printLine(`${v.label}  ${v.title}  [${v.status}]  ${v.by}`);
     if (v.summary) printLine('  ' + v.summary);
@@ -202,8 +206,10 @@ async function add(library, board, jobs, sources, options) {
 }
 
 async function main() {
+  const parsed = parse();
+  if (parsed.help) return printLine(parsed.help);
   await Promise.all(['claude', 'openrouter'].map(read));
-  const { command, args: [name, ...rest], values } = parse();
+  const { command, args: [name, ...rest], values } = parsed;
   const library = createLibrary(values.library);
   if (command === 'new') {
     const { id } = await library.act(null, 'board.create', { title: name });

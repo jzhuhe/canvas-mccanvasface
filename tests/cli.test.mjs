@@ -47,6 +47,11 @@ async function setup() {
 
 test('new, boards, add, note and show preserve quotes, spaces, non-English names and files', async () => {
   const { dir, run, title, id, show } = await setup();
+  const help = await run('--help');
+  assert.equal(await run(), help);
+  assert.match(help, /show <board>/);
+  assert.match(help, /watch /);
+  assert.match(await run('show', id), /Main: none yet/);
   const boards = await run('boards');
   assert.ok(boards.includes(id) && boards.includes(title));
   assert.ok(!(await run('--library', join(dir, 'other'), 'boards')).includes(title));

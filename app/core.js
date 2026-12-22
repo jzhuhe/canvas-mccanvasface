@@ -353,6 +353,15 @@ export function ancestors(board, id) {
   return [...seen];
 }
 
+// Distinguish generated titles without changing names people type or older boards.
+export function resultTitle(board, title, numbered = false) {
+  const used = new Set(board.versions.map(v => v.title));
+  if (!numbered && !used.has(title)) return title;
+  let option = 1;
+  while (used.has(`Option ${option} · ${title}`)) option++;
+  return `Option ${option} · ${title}`;
+}
+
 // Items for a combined version. choices: [{part, picks:[{versionId,itemId}]}]. Every chosen item remembers its source.
 export function combineItems(board, choices) {
   return choices.flatMap((c) => c.picks.map((p) => {

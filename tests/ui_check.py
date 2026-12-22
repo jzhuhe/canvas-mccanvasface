@@ -165,9 +165,46 @@ class Check:
         self.hit(action + " with")
         self.hit(self.card("1B"))
 
+    def first_visit(self):
+        page = self.page
+        page.route("**/api/info", lambda r: r.fulfill(json={"mode": "local", "libraryPath": "Temporary boards"}))
+        page.route("**/api/boards", lambda r: r.fulfill(json=[]))
+        page.route("**/api/ai", lambda r: r.fulfill(json={
+            "limit": 5, "spend": 0, "ais": [
+                {"id": "openrouter", "name": "OpenRouter", "where": "Windows Credential Manager", "saved": False}
+            ]}))
+        page.goto(self.url)
+        expect(self.button("New board")).to_be_visible()
+        expect(page.locator(".library")).to_contain_text("A board keeps every version")
+        expect(page.locator("label").filter(has=self.field("Appearance"))).to_contain_text("Theme")
+        self.shot("first-visit")
+        self.hit("Look at sample boards")
+        expect(page).to_have_url(self.url + "?demo")
+        expect(self.button(BOARD)).to_be_visible()
+        page.route("**/api/boards/trial", lambda r: r.fulfill(json={
+            "revision": 1, "historyLength": 1, "jobs": {}, "board": {
+                "id": "trial", "title": "Trial", "requests": [], "versions": [{
+                    "id": "v", "label": "1A", "round": 1, "title": "First", "by": "You",
+                    "createdAt": "2026-01-01", "parents": [], "notes": [], "reviewed": [],
+                    "items": [{"id": "a", "part": "Draft", "kind": "text", "text": "First"}]
+                }]}}))
+        page.route("**/api/boards/trial/stream*", lambda r: r.fulfill(status=204))
+        page.goto(self.url + "#/b/trial/v/v")
+        self.hit("Refine")
+        self.field("What to change").fill("Keep this draft")
+        self.hit("Connect an AI")
+        expect(page.locator(".ai-settings")).to_contain_text("Windows Credential Manager")
+        expect(page.locator(".ai-settings")).to_contain_text("new AI requests stop until next month")
+        expect(page.locator("dialog:has(.ask) header")).to_be_hidden()
+        self.shot("connect")
+        self.hit("Close")
+        expect(self.field("What to change")).to_have_value("Keep this draft")
+        self.hit("Close")
+
     def library(self):
         self.page.goto(self.url + "?demo#/")
         expect(self.button(BOARD)).to_be_visible()
+        expect(self.page.locator(".library")).to_contain_text(("Tap" if self.phone else "Click") + " any version")
         expect(self.page).to_have_title("Canvas McCanvasFace")
         heading = self.page.locator(".library h1")
         expect(heading).to_have_text("Canvas McCanvasFace")
@@ -194,6 +231,16 @@ class Check:
         expect(self.button("Bread & butter")).to_have_count(0)
         self.hit(BOARD)
         expect(self.card("1A")).to_be_visible()
+        first = self.card("1A").bounding_box()
+        assert first["x"] >= 0 and first["width"] >= 120
+        expect(self.card("1A")).to_be_in_viewport(ratio=0.99)
+        if self.phone:
+            expect(self.page.locator(".board-hint")).to_have_text(
+                "Tap a card, then tap it again to open it. Drag to move, pinch to zoom.")
+        else:
+            expect(self.card("4A")).to_be_in_viewport(ratio=0.99)
+        for name in (["All boards", "Fit"] if self.phone else ["All boards", "Fit", "Zoom in", "Zoom out"]):
+            assert self.button(name).bounding_box()["width"] >= 44, name
         self.page.evaluate(LAYOUT)
         self.shot("board")
         self.hit("Fit")
@@ -209,6 +256,26 @@ class Check:
                                          s.left >= r.right || s.right <= r.left))
         }"""), "Fit must show every sample card separately"
         self.shot("fit")
+        # A long embedded demo used to open at story-wide zoom, even on a computer.
+        self.page.evaluate("""async () => {
+            const {createMemoryStore} = await import('./store-memory.js')
+            const {startStudio} = await import('./main.js')
+            const store = createMemoryStore({start:['long']})
+            store.act(null, 'board.create', {id:'long', title:'Long board'})
+            for (let i=0; i<16; i++) store.act('long', 'version.add', {
+                id:'v'+i, parents:i ? ['v'+(i-1)] : [], title:'Draft '+i,
+                items:[{kind:'text', text:'Draft '+i}]
+            })
+            startStudio({store, root:document.querySelector('#app'), prefix:'demo', route:'#demo--b--long'})
+        }""")
+        expect(self.page.locator(".card")).to_have_count(16)
+        expect(self.page.locator(".board-hint")).to_have_text(
+            "Tap a card, then tap it again to open it. Drag to move, pinch to zoom." if self.phone else
+            "Click a card, then click it again to open it. Drag to move, pinch or Ctrl+scroll to zoom.")
+        expect(self.card("1A")).to_be_in_viewport(ratio=0.99)
+        assert self.card("1A").bounding_box()["width"] >= 120
+        self.hit("Fit")
+        expect(self.card("16A")).to_be_in_viewport(ratio=0.99)
 
     def gestures(self):
         self.board()
@@ -287,6 +354,7 @@ class Check:
         self.hit("More options")
         self.hit("Pick")
         expect(self.card("1A")).to_contain_text("Picked")
+        expect(self.page.locator(".toast")).to_have_text("Picked 1A.")
         self.hit(self.card("1B"))
         self.hit("Drop")
         expect(self.card("1B")).to_contain_text("Dropped")
@@ -304,6 +372,7 @@ class Check:
         self.hit("More options")
         self.hit("Make main")
         expect(self.card("1A")).to_contain_text("Main")
+        expect(self.page.locator(".toast")).to_have_text("1A is now main.")
         self.hit(self.card("1A"))
         self.hit("More options")
         self.hit("Clear main")
@@ -378,6 +447,11 @@ class Check:
         label = "Changes for the next version"
         box = self.field(label)
         expect(box).to_be_in_viewport()
+        expect(box).to_have_value("")
+        self.hit("Refine")
+        expect(self.field("What to change")).to_be_focused()
+        assert self.button("Close").bounding_box()["width"] >= 44
+        self.hit("Close")
         self.hit("Dictate " + label)
         self.hit("Dictate " + label)
         expect(box).to_have_value("Spoken note")
@@ -530,6 +604,10 @@ class Check:
         self.field("How many versions").select_option("2")
         self.field("What to change").fill("Try two new colours")
         self.hit("Create versions")
+        waiting = self.page.locator(".waiting").first
+        expect(waiting).to_be_visible()
+        for name in ["Copy", "Stop all 2"]:
+            assert waiting.get_by_role("button", name=name).bounding_box()["height"] >= 44, name
         self.hit("Fit")
         if self.phone:  # zoomed out, the card opens its details
             self.hit("Request details")
@@ -559,8 +637,16 @@ class Check:
         self.field("What to change").fill("Change the background")
         self.hit("Create versions")
         self.hit("Fit")
-        if self.phone:
+        # Below half size the card is too small for 44 px buttons, so Stop lives in Request details, as on a phone.
+        tiny = self.page.locator(".world.tiny").count() > 0
+        stop = self.page.locator(".waiting").first.get_by_role("button", name="Stop all 3", exact=True)
+        if tiny:
+            expect(stop).to_be_hidden()
+        elif not self.phone:
+            assert stop.bounding_box()["height"] >= 44
+        if self.phone or tiny:
             self.hit("Request details")
+            controls = self.page.get_by_role("dialog")
         self.hit(controls.get_by_role("button", name="Stop all 3", exact=True))
         expect(self.button("Request details")).to_have_count(0)
 
@@ -619,6 +705,9 @@ class Check:
         self.shot("blend")
         self.hit("Create versions")
         expect(self.card("6A")).to_contain_text("Sample result")
+        expect(self.card("6C")).to_contain_text("Sample result")
+        names = [self.card(label).locator(".caption strong").inner_text() for label in ("6A", "6B", "6C")]
+        assert len(set(names)) == 3 and all("(3)" not in title for title in names), names
 
     def upload(self):
         self.board()
@@ -666,7 +755,7 @@ class Check:
 
     def run(self):
         failures = []
-        for flow in [self.library, self.selection, self.multiple, self.notes, self.changes, self.version, self.review, self.history,
+        for flow in [self.first_visit, self.library, self.selection, self.multiple, self.notes, self.changes, self.version, self.review, self.history,
                      self.branch, self.ask, self.compare, self.upload, self.transfer, self.gestures]:
             self.errors.clear()
             print(self.prefix, flow.__name__, flush=True)

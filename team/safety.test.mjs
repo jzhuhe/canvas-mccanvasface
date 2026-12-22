@@ -6,7 +6,8 @@ import { mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { startTeam, demoRoutes } from './server.mjs';
+import { request } from 'node:http';
+import { startTeam, demoRoutes, launch } from './server.mjs';
 
 const many=(n,f)=>Promise.all(Array.from({length:n},(_,i)=>f(i)));
 const MB=1024**2;
@@ -64,14 +65,109 @@ function split(results,accepted,status,message) {
   }
 }
 
+test('guests get only public sample assets and the configured demo links',async t=>{
+  const data=await mkdtemp(join(tmpdir(),'canvas-guest-'));
+  const repo='STUDIO_DEMO_REPO_URL', contact='STUDIO_DEMO_CONTACT_URL';
+  for (const name of [repo,contact]) {
+    const before=process.env[name];
+    delete process.env[name];
+    if (before!==undefined) t.after(()=>{process.env[name]=before;});
+    else t.after(()=>{delete process.env[name];});
+  }
+  async function settings() {
+    const server=await startTeam({data,demo:{models:[]}});
+    try {
+      const index=await fetch(server.baseURL);
+      assert.equal(index.status,200);
+      assert.equal(index.headers.get('set-cookie'),null);
+      assert.equal(index.headers.get('cache-control'),'no-store');
+      const missing=await fetch(server.baseURL+'/nope');
+      assert.equal(missing.status,404);
+      assert.match(missing.headers.get('content-type'),/^text\/html/);
+      assert.match(await missing.text(),/<h1>Not found<\/h1>/);
+      for (const file of ['sample.js','store-memory.js','team.js']) {
+        const response=await fetch(server.baseURL+'/'+file);
+        assert.equal(response.status,200);
+        assert.match(response.headers.get('cache-control'),/max-age=60, must-revalidate/);
+        await response.text();
+      }
+      for (const path of ['/api/info','/api/boards']) {
+        const response=await fetch(server.baseURL+path);
+        assert.equal(response.status,404);
+        await response.text();
+      }
+      const src=(await index.text()).match(/src="(\.\/team\.js\?[^"]+)"/)[1];
+      return new URL(src,server.baseURL).searchParams;
+    } finally {await server.close();}
+  }
+  const defaults=await settings();
+  assert.equal(defaults.get('repo'),'https://github.com/jzhuhe/canvas-mccanvasface');
+  assert.equal(defaults.has('contact'),false);
+  process.env[repo]='https://source.example.test/project';
+  process.env[contact]='https://contact.example.test/profile?from=demo&view=public';
+  const custom=await settings();
+  assert.equal(custom.get('repo'),process.env[repo]);
+  assert.equal(custom.get('contact'),process.env[contact]);
+  process.env[contact]='javascript:void(0)';
+  await assert.rejects(settings(),/HTTPS/);
+});
+
+test('one port dispatches by Host and keeps saved pages behind proof on their own origin',async t=>{
+  const {data,signup,create,upload,add}=await setup(t);
+  const publicURL='https://app.example.test',pageURL='https://pages.example.test';
+  const args=['--demo','--samePort','--port','0','--data',data];
+  await assert.rejects(launch(args),/separate HTTPS/);
+  for (const duplicate of [publicURL,publicURL+':8443',publicURL+'.'])
+    await assert.rejects(launch([...args,'--publicURL',publicURL,'--pageURL',duplicate]),/separate HTTPS/);
+  const p=await signup(42), {id}=await create(p);
+  const item=await upload(p,id,'index.html','<h1>Isolated content</h1>');
+  const {made}=await add(p,id,[item]);
+  const server=await startTeam({data,samePort:true,demo:{publicURL,pageURL,models:[]}});
+  t.after(()=>server.close());
+  assert.equal(server.listenURL,server.pageListenURL);
+  // Simulate a TLS proxy without resolving either public name.
+  function send(origin,path,body,headers={}) {
+    return new Promise((resolve,reject)=>{
+      const req=request(server.listenURL+path,{method:body?'POST':'GET',signal:AbortSignal.timeout(5000),
+        headers:{host:new URL(origin).host,origin:publicURL,...headers}},res=>{
+        let text='';
+        res.setEncoding('utf8').on('data',chunk=>text+=chunk).on('error',reject);
+        res.on('end',()=>resolve({text,status:res.statusCode,headers:res.headers}));
+      });
+      req.on('error',reject).end(body);
+    });
+  }
+  assert.equal((await send(publicURL,'/health')).text,'ok');
+  assert.equal((await send('https://unknown.example.test','/')).status,403);
+  for (const path of ['/','/health','/api/info']) assert.equal((await send(pageURL,path)).status,404);
+  const issued=await send(publicURL,'/api/boards/'+id+'/ticket',JSON.stringify({file:item.file,versionId:made}),
+    {cookie:p.cookie,'content-type':'application/json'});
+  assert.equal(issued.status,200);
+  const {url,proof}=JSON.parse(issued.text);
+  assert.equal(new URL(url).origin,pageURL);
+  const path=new URL(url).pathname,body='proof='+proof;
+  assert.equal((await send(publicURL,path,body)).status,404);
+  assert.equal((await send(pageURL,path)).status,404);
+  assert.equal((await send(pageURL,path,'proof=wrong')).status,404);
+  for (const headers of [{cookie:p.cookie},{cookie:'other=value'},{origin:pageURL},{'sec-fetch-dest':'document'}])
+    assert.equal((await send(pageURL,path,body,headers)).status,404);
+  const saved=await send(pageURL,path,body);
+  assert.equal(saved.status,200);
+  assert.match(saved.text,/Isolated content/);
+  assert.equal(saved.headers['set-cookie'],undefined);
+  assert.equal(saved.headers['access-control-allow-origin'],publicURL);
+  assert.equal(saved.headers['cache-control'],'no-store');
+  assert.match(saved.headers['content-security-policy'],/sandbox allow-scripts;.*connect-src 'none'/);
+});
+
 test('simultaneous boards, versions, uploads, live connections and rolling request windows',async t=>{
-  const {db,api,http,signup,create,add,upload}=await setup(t);
+  const {db,api,http,signup,create,add,upload,servers}=await setup(t);
   const p=await signup(2);
   const boards=await many(32,i=>create(p,i));
-  split(boards,20,409,/20 boards/);
+  split(boards,19,409,/20 boards/); // the private sample takes one board and eleven versions
   const ids=boards.filter(b=>b.id).map(b=>b.id);
-  split(await many(215,i=>add(p,ids[i%20],[{kind:'text',text:'hi'}],i)),200,409,/200 versions/);
-  const live=await many(24,i=>http(p,'boards/'+ids[i%20]+'/stream',undefined,i));
+  split(await many(215,i=>add(p,ids[i%ids.length],[{kind:'text',text:'hi'}],i)),189,409,/200 versions/);
+  const live=await many(24,i=>http(p,'boards/'+ids[i%ids.length]+'/stream',undefined,i));
   try {
     assert.equal(live.filter(r=>r.ok).length,20);
     for (const r of live.filter(r=>!r.ok)) {
@@ -81,15 +177,25 @@ test('simultaneous boards, versions, uploads, live connections and rolling reque
   } finally {await Promise.all(live.filter(r=>r.ok).map(r=>r.body.cancel()));}
   const expire=()=>db.exec('UPDATE hits SET at=at-61000');
   expire();
-  split(await many(72,i=>upload(p,ids[i%20],'ok.txt','abc',i)),60,429,/60 files/);
+  split(await many(72,i=>upload(p,ids[i%ids.length],'ok.txt','abc',i)),60,429,/60 files/);
   db.exec('UPDATE transfers SET at=at-3600001');
   assert.equal((await upload(p,ids[0],'new.csv','a,b')).status,200);
   expire();
-  split(await many(310,i=>api({...p,ip:'198.51.100.'+(i%4)},'info',undefined,0,i)),300,429,/300/);
+  const warning=/^Too many requests\. Wait a minute and try again\.$/;
+  split(await many(310,i=>api({...p,ip:'198.51.100.'+(i%4)},'info',undefined,0,i)),300,429,warning);
   expire();
   const other=await signup(3);
   expire();
-  split(await many(310,i=>api({...((i%2)?p:other),ip:p.ip},'info',undefined,0,i)),300,429,/300/);
+  split(await many(310,i=>api({...((i%2)?p:other),ip:p.ip},'info',undefined,0,i)),300,429,warning);
+  const navigation=await fetch(servers[0].baseURL+'/api/auth/google/callback',{
+    headers:{'x-client':p.ip,'sec-fetch-dest':'document'}});
+  assert.equal(navigation.status,429);
+  assert.match(await navigation.text(),/role="alert">Too many requests/);
+  for (const path of ['/','/team.js','/styles.css']) {
+    const asset=await fetch(servers[0].baseURL+path,{headers:{'x-client':p.ip}});
+    assert.equal(asset.status,200);
+    assert.ok((await asset.text()).length);
+  }
 });
 
 test('file content, individual and combined bytes include history and unsaved uploads',async t=>{
@@ -104,7 +210,7 @@ test('file content, individual and combined bytes include history and unsaved up
   const big=Buffer.alloc(10*MB+1,65);
   split(await many(4,i=>upload(p,id,'large.txt',big,i)),0,413,/10 MB/);
   for (let i=0;i<9;i++) assert.equal((await upload(p,id,'large.txt',big.subarray(1),i)).status,200);
-  const usage=()=>db.prepare('SELECT bytes FROM usage').get().bytes;
+  const usage=()=>db.prepare('SELECT sum(bytes) bytes FROM usage').get().bytes;
   const remaining=100*MB-usage();
   split(await many(6,i=>upload(p,id,'last.txt',big.subarray(0,Math.floor(remaining/3)),i)),3,413,/100 MB/);
   assert.ok(usage()<=100*MB);
@@ -162,6 +268,8 @@ test('demo routes, reports, operator, offline pages, removal, blocking and perma
       const r=await fetch(servers[0].baseURL+'/health',{headers:{cookie:p.cookie||''}});
       assert.equal(r.status,200);
       assert.equal(await r.text(),'ok');
+    } else if (route==='auth/google'||route==='auth/google/callback') {
+      assert.equal((await http(p,route,method==='POST'?{}:undefined)).status,404);
     } else if (route==='report') await api(p,route,{},400);
     else if (route==='account') await api(p,route,{email:'wrong'},[a,b].includes(p)?400:404,0,method);
     else if (route==='auth/waitlist') await api(p,route,{email:b.email,consent:true});
@@ -234,11 +342,12 @@ test('deletion checks real folders, creator and access rows before touching anyt
   const dir=join(data,'boards',mine.id),outside=join(data,'boards',other.id);
   const sentinel=join(outside,'keep.txt');
   await writeFile(sentinel,'unchanged');
-  db.prepare('UPDATE access SET board=? WHERE person=?').run('../outbox',a.id);
+  const change = db.prepare('UPDATE access SET board=? WHERE person=? AND board=?');
+  change.run('../outbox',a.id,mine.id);
   await erase(a,404);
-  db.prepare('UPDATE access SET board=? WHERE person=?').run(other.id,a.id);
+  change.run(other.id,a.id,'../outbox');
   await erase(a,404);
-  db.prepare('UPDATE access SET board=? WHERE person=?').run(mine.id,a.id);
+  change.run(mine.id,a.id,other.id);
   await symlink(outside,join(dir,'linked'),'junction');
   await erase(a,409);
   assert.equal(await readFile(sentinel,'utf8'),'unchanged');

@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
   rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, parse } from 'node:path';
 import { newId } from '../app/core.js';
+import { sample } from '../app/sample.js';
 import { media } from '../app/media.js';
 import { fail, identifier, mime, segment } from '../lib/files.mjs';
 import { hide } from '../lib/keys.mjs';
@@ -116,6 +117,34 @@ export function deletionPlan(db,root,outbox,user,normalize) {
 }
 
 const line = row => JSON.stringify(row)+'\n';
+
+// Called inside the account transaction. Keep card and part ids so a guest's
+// selection still works, but give the board its own history, files and owner.
+export function copySample(db,root,owner) {
+  const id = 'sample-' + randomUUID(), dir = join(root,id);
+  const events = structuredClone(sample.events);
+  events[0].actor = owner;
+  events[0].args.id = id;
+  checked(root,true);
+  mkdirSync(dir);
+  mkdirSync(join(dir,'files'));
+  const files = new Set(events.flatMap(event=>event.args.items || []).map(item=>item.file).filter(Boolean));
+  for (const file of files) {
+    const [key,name] = file.split('/').map(segment);
+    const target = join(dir,'files',key);
+    if (!existsSync(target)) mkdirSync(target);
+    checked(target,true);
+    const url = sample.files[file];
+    writeFileSync(join(target,name),decodeURIComponent(url.slice(url.indexOf(',')+1)),{flag:'wx'});
+    db.prepare('INSERT INTO uploads VALUES(?,?,?,?)').run(id,owner,file,name);
+  }
+  writeFileSync(join(dir,'events.jsonl'),events.map(line).join(''),{flag:'wx'});
+  const {bytes,versions} = inspect(root,id,owner,[]);
+  db.prepare('INSERT INTO usage VALUES(?,?,?,?,0)').run(id,owner,bytes,versions);
+  db.prepare("INSERT INTO access VALUES(?,?,'edit')").run(id,owner);
+  return id;
+}
+
 const queues = new Map();
 export function demoFolder(db,folder,person,root,site) {
   const owner = person.id;

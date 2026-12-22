@@ -1,5 +1,6 @@
 import {el,box,button,phone,thumbnail} from './ui.js'
 import {ancestors,reviewState} from './core.js'
+import {tileItems} from './media.js'
 
 export function layout(board,width,height,gap,jobs={}) {
   const nodes=[...board.versions],order=new Map()
@@ -116,15 +117,16 @@ export function requestFrame(positions,request,width,height,w,h) {
   return {x:(width-(l+r)*z)/2,y:(height-(t+b)*z)/2,z}
 }
 
-function cardCover(items,url) {
-  if(items.length<2) return thumbnail(items[0],url)
-  const pictures=items.slice(0,6).map(item=>thumbnail(item,url,items))
+function cardCover(all,url) {
+  const items=tileItems(all)
+  if(items.length<2) return thumbnail(items[0],url,all)
+  const pictures=items.slice(0,6).map(item=>thumbnail(item,url,all))
   const mosaic=el('span','thumb mosaic',pictures)
   if(items.length>6) mosaic.append(el('small','more-parts','+'+(items.length-6)))
   return mosaic
 }
 
-export function canvas({team,board,jobs,view,url,choose,open,clear,waiting,selectBar,tools,preview,host,start}) {
+export function canvas({team,board,jobs,view,url,choose,open,clear,waiting,selectBar,tools,preview,host}) {
   const small=phone(), w=small?168:232,h=small?146:180,gap=small?46:84
   const {positions,edges,left,right,bottom}=layout(board,w,h,gap,jobs)
   const world=box('world'), area=box('canvas',world)
@@ -201,6 +203,10 @@ export function canvas({team,board,jobs,view,url,choose,open,clear,waiting,selec
     bar.hidden=small && actions.childElementCount>0
   }
   const pct=el('span','pct')
+  const hint=el('small','board-hint',small?'Tap a card, then tap it again to open it. Drag to move, pinch to zoom.':
+    'Click a card, then click it again to open it. Drag to move, pinch or Ctrl+scroll to zoom.')
+  hint.hidden=!view.hint
+  host.before(hint)
   let {x,y,z}=view
   let width,height
   function measure() {
@@ -214,19 +220,28 @@ export function canvas({team,board,jobs,view,url,choose,open,clear,waiting,selec
     if(pct.textContent!==percent) pct.textContent=percent
     world.classList.toggle('far',z<.7)
     world.style.setProperty('--line',Math.max(1.6,1.3/z)+'px') // lines stay visible from far away
+    // Below half size use the full-size controls in Request details.
+    world.classList.toggle('tiny',z<.5)
+    world.style.setProperty('--waiting-height',Math.max(44,Math.ceil(44/z))+'px')
     Object.assign(view,{x,y,z})
   }
   function fit(initial=false) {
+    hint.hidden=true
     measure()
     z=Math.min(1,(width-32)/Math.max(1,right-left),(height-30)/Math.max(1,bottom))
-    const whole=z
-    if(initial) z=Math.max(small?.75:.72,z) // readable first; Fit shows everything
-    const first=positions.values().next().value
-    x=initial&&small && (right-left)*z>width?16-(first.x-w/2)*z:(width-(left+right)*z)/2
-    y=bottom*z>height-30&&initial?height/2-(first.y+h/2)*z:Math.max(16,(height-bottom*z)/2)
+    view.hint=initial&&positions.size>0&&w*z<120
+    if(view.hint) {
+      hint.hidden=false
+      measure()
+      z=.8
+    }
+    x=Math.max(16,(width-(right-left)*z)/2)-left*z
+    y=Math.max(15,(height-bottom*z)/2)
+    if(view.hint&&bottom*z>height-30) {
+      const first=[...positions.values()].find(n=>!hidden(n.v))
+      if(first) y=Math.min(y,height/2-(first.y+first.size/2)*z)
+    }
     apply()
-    // A board too big to show at a readable size opens on the main version, or the newest.
-    if(initial&&z>whole) reveal(board.mainId||board.versions.at(-1)?.id,true)
   }
   function zoom(factor,a,b,dx=0,dy=0) {
     if(a==null) {measure();a=width/2;b=height/2}
@@ -237,11 +252,10 @@ export function canvas({team,board,jobs,view,url,choose,open,clear,waiting,selec
     apply()
   }
   bar.append(...tools(),box('zoom',button('−',()=>zoom(.8),'','Zoom out'),pct,button('+',()=>zoom(1.25),'','Zoom in')),button('Fit',()=>fit()))
-  if(z) apply()
-  else if(start) {
-    // A board that tells a story opens on all of it, on a phone too: pinch or press Fit from there.
-    fit()
-  }
+  // The first card on an empty board would otherwise sit where the empty view left it, off centre.
+  const wasEmpty=view.empty
+  view.empty=!positions.size
+  if(z&&!wasEmpty) apply()
   else fit(!preview)
   paint()
   function reveal(id,force=false) {

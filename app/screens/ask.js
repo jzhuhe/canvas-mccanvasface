@@ -9,7 +9,7 @@ const providers=data=>['openrouter','claude'].map(id=>data.ais.find(p=>p.id===id
 export function createAskScreen({app,screens,store,screen,drafts,find,demo,notice,failure,refuse,sheet,closeAll,run,act,redraw,memory}) {
   function models(p,change,selected) {
     const current=selected||memory.get('studio-model-'+p.id)
-    const model=select('Model',p.models.map(name=>[name,name]),current,value=>{
+    const model=select('Model',p.models.map(name=>[name,p.names?.[name]||name]),current,value=>{
       memory.set('studio-model-'+p.id,value)
       memory.set('studio-ai',p.id)
       change?.()
@@ -36,6 +36,11 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
     closeAll()
     const {body}=sheet('Refine '+v.label)
     ask(body,[v],null,repeat)
+  }
+  function exhausted(body,data) {
+    if(!store.team?.demoServer||!data.exhausted&&data.left!==0) return false
+    body.replaceChildren(store.team.exhausted())
+    return true
   }
   function ask(body,versions,keep,repeat=false) {
     const id=app.board.id,from=versions.map(v=>v.id)
@@ -65,17 +70,29 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
       const args=request()
       if(!keep&&!args.instructions) refuse('Say what to change first.')
       const sent=JSON.stringify(drafts.get(key)),price=maximum
+      if(store.team?.demoServer) {
+        const ticket=sequence,data=await store.ai()
+        if(!body.isConnected||ticket!==sequence||spent(data)) return
+      }
       const result=await act('request.add',args,()=>drafts.saved(key,sent))
       if(args.ai) start(id,result.made,'run',args,price)
       screens.finish(result.made)
     }))
+    function spent(data) {
+      if(!exhausted(body,data)) return false
+      clearTimeout(timer)
+      sequence++
+      if(!keep) body.append(button('Edit it myself',()=>screens.edit(versions[0])))
+      return true
+    }
     function quote() {
       clearTimeout(timer)
       const ticket=++sequence
       maximum=undefined
+      cost.role='status'
       send.disabled=loading||!!choice||!!store.team
       if(loading) {cost.textContent='Checking connected AIs…';return}
-      cost.textContent=choice?'Checking price…':demo()?'Sample · No charge':'Use your own Claude Code or Codex plan.'
+      cost.textContent=choice?(balance?balance+' ':'')+'Checking price…':demo()?'Sample · No charge':'Use your own Claude Code or Codex plan.'
       if(!choice) {
         if(store.team?.demoServer) cost.textContent=balance||'AI is switched off right now'
         return
@@ -83,11 +100,11 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
       timer=setTimeout(async()=>{
         try {
           const data=await store.estimate(id,request())
-          if(ticket!==sequence) return
+          if(ticket!==sequence||spent(data)) return
           maximum=data.estimate
           cost.textContent=(balance?balance+' ':'')+prices(data)
           send.disabled=maximum>data.left
-        } catch(e) {if(ticket===sequence) cost.textContent=e.message}
+        } catch(e) {if(ticket===sequence) {cost.role='alert';cost.textContent=(balance?balance+' ':'')+e.message}}
       },200)
     }
     async function load() {
@@ -97,7 +114,7 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
       let data
       try {data=await store.ai()}
       catch(e) {data={ais:[]};if(body.isConnected&&current===generation) failure(e)}
-      if(!body.isConnected||current!==generation) return
+      if(!body.isConnected||current!==generation||spent(data)) return
       loading=false
       settings.textContent=providers(data).some(p=>p.saved)?'AI settings':'Connect an AI'
       if(store.team?.demoServer&&data.left!=null) balance=store.team.balance(data)
@@ -132,7 +149,7 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
     }
     body.closest('dialog').addEventListener('close',()=>{clearTimeout(timer);sequence++})
     quote()
-    if(!phone()) instructions.input.focus() // start typing at once. On a phone the keyboard would cover the sheet.
+    if(!phone()||!keep) instructions.input.focus()
   }
   function prices({usual,estimate,left}) {
     const cap=Math.ceil(estimate*100)/100
@@ -203,19 +220,22 @@ export function createAskScreen({app,screens,store,screen,drafts,find,demo,notic
       cost.role='status'
       body.append(para(job.error),para(prompt),compact(job.by+' · '+settings.model),cost)
       let data
-      const send=primary('Try again',()=>{
+      const send=primary('Try again',()=>run(async()=>{
+        if(store.team?.demoServer&&(exhausted(body,await store.ai())||!d.open)) return
         send.disabled=true
         start(id,r.id,'retry',settings,data.estimate,job.attempt)
         closeAll()
-      })
+      }))
       async function refresh() {
         send.disabled=true
         cost.textContent='Checking price…'
         try {
+          if(store.team?.demoServer&&exhausted(body,await store.ai())) return
           data=await store.retryPrice(id,r.id,settings)
+          if(exhausted(body,data)) return
           cost.textContent=prices(data)
           send.disabled=data.estimate>data.left
-        } catch(e) {if(d.open) cost.textContent=e.message}
+        } catch(e) {if(d.open) {cost.role='alert';cost.textContent=e.message}}
       }
       body.append(send)
       if(!store.team?.demoServer) body.append(button('AI settings',()=>screens.connect(refresh)))

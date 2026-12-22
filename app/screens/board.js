@@ -31,6 +31,7 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
       if(status==='dropped'&&ids.includes(app.board.mainId)) refuse('Make another version main before dropping this one.')
       await act('version.status',{ids,status})
       closeAll();clear();redraw()
+      if(status==='picked') notice(ids.length===1?'Picked '+find(ids[0]).label+'.':'Picked '+ids.length+' versions.')
     })
   }
   function extra(v) {
@@ -43,8 +44,10 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
     }
     return [
       button(main?'Clear main':'Make main',()=>run(async()=>{
-        if(!await act('main.set',{id:main?null:id,...(store.team&&{was})})) return
+        const saved=await act('main.set',{id:main?null:id,...(store.team&&{was})})
+        if(!saved) return
         closeAll();clear();redraw()
+        if(!saved.kept) notice(main?'Main cleared.':v.label+' is now main.')
       })),
       button('Compare with',start('compare')),button('Combine with',start('combine')),
       app.map&&button('Select several',start('multi'))].filter(Boolean)
@@ -70,11 +73,19 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
   }
   function decisions(v,ids=[v.id]) {
     const multi=ids.length>1,dropped=ids.every(id=>find(id).status==='dropped')
+    if(store.guest) {
+      const signIn=()=>store.guest(sheet,v.id)
+      return [button(dropped?'Restore':'Drop',signIn),primary('Refine',signIn),button('Export',signIn)]
+    }
     const refine=()=>run(async()=>{
       await app.changes?.flush()
+      if(store.team?.demoServer&&(await store.ai()).exhausted) {
+        sheet('Refine').body.append(store.team.exhausted())
+        return
+      }
       if(multi) together('combine',ids)
       // On the board, Refine opens the version full size with its changes box ready. Refine there asks the AI.
-      else if(!location.hash.includes('/v/')) {app.focusChanges=true;open(find(v.id))}
+      else if(app.path?.[2]!=='v') {app.focusChanges=true;open(find(v.id))}
       else screens.branch(find(v.id),true)
     })
     return [button(dropped?'Restore':'Drop',()=>setStatus(ids,dropped?'open':'dropped')),
@@ -86,6 +97,7 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
     const {mode,selected:ids}=app.view,v=find(ids[0])
     if(!v) return []
     if(mode==='compare'||mode==='combine') return [el('span','',mode==='compare'?'Choose another version to compare':'Choose another version to combine'),button('Cancel',clear)]
+    if(store.guest) return [button('Open',()=>open(v)),...decisions(v)]
     if(!canEdit()) return [primary('Open',()=>open(v)),canComment()&&button('Note',()=>screens.noteSheet(v)),app.board.versions.length>1&&button('Compare with',()=>{
       app.view.mode='compare';app.map.paint()
     })].filter(Boolean)
@@ -106,12 +118,12 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
       }
       app.pastLine()
       screen.append(box('banner',box('grow',el('strong','','Viewing the board from '+at),line),
-        button('Back to now',home),(!store.team||app.current.role==='owner')&&primary('Go back to this point',()=>screens.restore(past,app.opened))))
+        button('Back to now',home),(!store.team||app.current.role==='owner')&&primary('Go back to this point',()=>store.guest?store.guest(sheet):screens.restore(past,app.opened))))
     } else if(app.viewing) screen.append(el('header','',title(app.board.title)))
-    else screen.append(el('header','',button('←',()=>go('#/'),'back','All boards'),canEdit()?button(app.board.title,()=>screens.rename(true),'board-title truncate'):el('strong','truncate',app.board.title),
-      el('span','grow'),app.board.versions.length>0&&button(count?count+' to review':'All reviewed',review,'review-count'),
+    else screen.append(el('header','',button('←',()=>go('#/'),'back','All boards'),canEdit()||store.guest?button(app.board.title,()=>screens.rename(true),'board-title truncate'):el('strong','truncate',app.board.title),
+      el('span','grow'),store.contact?.(),app.board.versions.length>0&&button(count?count+' to review':'All reviewed',review,'review-count'),
       store.team&&app.current.role==='owner'&&button('Share',shareBoard,'share-button'),
-      demo()&&button('Share',e=>{
+      demo()&&!store.guest&&button('Share',e=>{
         e.currentTarget.focus({preventScroll:true})
         shareBoard()
       },'share-button')))
@@ -121,6 +133,7 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
     if(store.team&&!preview) host.append(store.team.looking(app.board.id,sheet))
     const tools=()=>{
       if(preview||app.viewing) return []
+      if(store.guest) return [primary('Add',()=>store.guest(sheet)),button('History',screens.historyPanel),button('Sign in',()=>store.guest(sheet))]
       const undo=button(store.team?app.current.undoLabel:'Undo',()=>run(async()=>{
         if(store.team&&app.current.undoReason) return notice(app.current.undoReason)
         const result=await act('undo',{revision:app.current.revision})
@@ -137,7 +150,7 @@ export function createBoardScreen({canEdit,canComment,app,screens,store,screen,f
       return [primary('Add',()=>screens.edit(find(app.view.selected[0]))),undo,button('History',screens.historyPanel),
         dropped>0&&toggle('Dropped ('+dropped+')',!app.view.hide,()=>{app.view.hide=!app.view.hide;memory.set('studio-hide-'+app.board.id,app.view.hide?'yes':'no');clear();render()})].filter(Boolean)
     }
-    app.map=canvas({team:store.team,board:app.board,jobs:preview?{}:app.current.jobs,view:preview?newView():app.view,url,choose:preview?()=>{}:choose,open,clear,waiting:screens.waiting,selectBar:preview?()=>[]:selectBar,tools,preview,host,start:!!store.start?.includes(app.board.id)})
+    app.map=canvas({team:store.team,board:app.board,jobs:preview?{}:app.current.jobs,view:preview?newView():app.view,url,choose:preview?()=>{}:choose,open,clear,waiting:screens.waiting,selectBar:preview?()=>[]:selectBar,tools,preview,host})
     screens.paintWaiting()
     if(!app.board.versions.length) host.append(box('empty',para(preview||!canEdit()?'No versions yet.':store.team?.demoServer?'Add a file or text to start this board.':'Add a file, text or a link to start this board.'),
       !preview&&canEdit()&&primary('Add a new starting version',()=>screens.edit())))

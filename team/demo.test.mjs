@@ -16,6 +16,155 @@ import { ledger } from './ledger.mjs';
 const hashCode = code => createHash('sha256').update(code).digest('hex');
 const send = 'auth/email-otp/send-verification-otp', confirm = 'auth/sign-in/email-otp';
 const many = (n, work) => Promise.all(Array.from({ length:n }, (_, i) => work(i)));
+test('Google PKCE and email codes share accounts, caps and count-only owner notices',async t=>{
+  const data=await mkdtemp(join(tmpdir(),'canvas-google-')), outbox=join(data,'outbox');
+  const owner='owner@example.org', client=crypto.randomUUID(), secret=crypto.randomUUID();
+  const codes=new Map();
+  let exchanges=0, verified=true, email='My.Name+google@gmail.com';
+  const provider=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://127.0.0.1');
+    if (url.pathname==='/authorize') {
+      const p=url.searchParams, code=crypto.randomUUID();
+      assert.equal(p.get('client_id'),client);
+      assert.equal(p.get('scope'),'openid email profile');
+      assert.equal(p.get('response_type'),'code');
+      assert.equal(p.get('code_challenge_method'),'S256');
+      assert.equal(p.get('redirect_uri'),server.baseURL+'/api/auth/google/callback');
+      const next=new URL(p.get('redirect_uri'));
+      next.searchParams.set('state',p.get('state'));
+      next.searchParams.set('code',code);
+      codes.set(code,p.get('code_challenge'));
+      return res.writeHead(302,{Location:next.href}).end();
+    }
+    if (url.pathname==='/token') {
+      exchanges++;
+      assert.equal(req.method,'POST');
+      let body='';
+      for await (const chunk of req) body+=chunk;
+      const params=new URLSearchParams(body);
+      assert.equal(params.get('grant_type'),'authorization_code');
+      assert.equal(params.get('client_id'),client);
+      assert.equal(params.get('client_secret'),secret);
+      assert.equal(params.get('redirect_uri'),server.baseURL+'/api/auth/google/callback');
+      const verifier=params.get('code_verifier');
+      assert.match(verifier,/^[\w-]{43,128}$/);
+      assert.equal(createHash('sha256').update(verifier).digest('base64url'),codes.get(params.get('code')));
+      codes.delete(params.get('code'));
+      return res.end(JSON.stringify({access_token:'local-access'}));
+    }
+    assert.equal(url.pathname,'/userinfo');
+    assert.equal(req.headers.authorization,'Bearer local-access');
+    res.end(JSON.stringify({email,email_verified:verified,name:email.includes('google')?'  Sam Tester  ':undefined}));
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>provider.close());
+  const old=process.env.STUDIO_DEMO_OWNER_EMAIL;
+  process.env.STUDIO_DEMO_OWNER_EMAIL=owner;
+  t.after(()=>{
+    if (old===undefined) delete process.env.STUDIO_DEMO_OWNER_EMAIL;
+    else process.env.STUDIO_DEMO_OWNER_EMAIL=old;
+  });
+  async function open() {
+    process.env.STUDIO_DEMO_GOOGLE_ID=client;
+    process.env.STUDIO_DEMO_GOOGLE_SECRET=secret;
+    const server=await startTeam({data,demo:{mail:'outbox',googleURL:'http://127.0.0.1:'+provider.address().port}});
+    assert.equal(process.env.STUDIO_DEMO_GOOGLE_ID,undefined);
+    assert.equal(process.env.STUDIO_DEMO_GOOGLE_SECRET,undefined);
+    return server;
+  }
+  let server=await open();
+  t.after(()=>server.close());
+  const db=new DatabaseSync(join(data,'team.sqlite'));
+  t.after(()=>db.close());
+  const messages=async()=>Promise.all((await readdir(outbox)).map(async f=>JSON.parse(await readFile(join(outbox,f)))));
+  const notices=async()=>(await messages()).filter(m=>m.email===owner);
+  const post=(path,input)=>fetch(server.baseURL+'/api/'+path,{method:'POST',
+    headers:{origin:server.baseURL,'content-type':'application/json'},body:JSON.stringify(input)});
+  const cookie=r=>r.headers.getSetCookie()[0].split(';')[0];
+  async function begin() {
+    const r=await post('auth/google',{terms:true});
+    assert.equal(r.status,200);
+    assert.match(r.headers.get('set-cookie'),/HttpOnly; SameSite=Lax/);
+    const {url}=await r.json();
+    assert.ok(!url.includes(secret));
+    const google=await fetch(url,{redirect:'manual'});
+    return {url:new URL(google.headers.get('location')),cookie:cookie(r)};
+  }
+  async function finish({url,cookie},status=401) {
+    const response=await fetch(url,{redirect:'manual',headers:{cookie}});
+    assert.equal(response.status,status);
+    if (status!==303) assert.equal(response.headers.get('set-cookie'),null);
+    else assert.match(response.headers.get('location'),/^\/(\?sample=sample-[\w-]+|\?full)?$/);
+    return response;
+  }
+  const info=async response=>(await fetch(server.baseURL+'/api/info',{headers:{cookie:cookie(response)}})).json();
+  assert.equal((await post('auth/google',{})).status,400);
+  const first=await begin(), second=await begin();
+  await finish({...first,cookie:second.cookie});
+  second.url.searchParams.set('state','different');
+  await finish(second);
+  assert.equal(exchanges,0);
+  const expired=await begin();
+  db.prepare('UPDATE googleFlows SET agreed=0 WHERE rowid=(SELECT max(rowid) FROM googleFlows)').run();
+  await finish(expired);
+  assert.equal(exchanges,0);
+  verified=false;
+  await finish(first);
+  assert.equal(exchanges,1);
+  assert.equal(ledger(db).status().confirmed,0);
+  assert.deepEqual(await notices(),[]);
+  verified=true;
+  const success=await begin();
+  const firstLogin=await finish(success,303);
+  const person=await info(firstLogin);
+  assert.equal(person.name,'Sam Tester');
+  assert.equal(firstLogin.headers.get('location'),'/?sample='+person.sample);
+  assert.equal(person.email,'myname@gmail.com');
+  await finish(success);
+  const replay=await begin();
+  replay.url.searchParams.set('code',success.url.searchParams.get('code'));
+  await finish(replay);
+  assert.equal(exchanges,2);
+  async function byCode(email) {
+    assert.equal((await post(send,{email,name:'Private visitor',terms:true})).status,200);
+    const code=(await messages()).find(m=>m.email===email);
+    return info(await post(confirm,code));
+  }
+  assert.equal((await byCode(email)).id,person.id);
+  email='myname@gmail.com';
+  const returning=await finish(await begin(),303);
+  assert.equal(returning.headers.get('location'),'/');
+  assert.equal((await info(returning)).id,person.id);
+  assert.equal((await info(returning)).sample,person.sample);
+  assert.equal(ledger(db).status().confirmed,1);
+  assert.equal(db.prepare('SELECT pending FROM signupNotice').get().pending,null);
+  const other=await byCode('other@example.org');
+  email='other+separate@example.org';
+  await finish(await begin());
+  email=other.email;
+  assert.equal((await info(await finish(await begin(),303))).id,other.id);
+  email='third@example.org';
+  assert.equal((await info(await finish(await begin(),303))).name,'Visitor');
+  email='fourth@example.org';
+  await finish(await begin(),429);
+  assert.equal(ledger(db).status().confirmed,3);
+  assert.equal((await notices()).length,1);
+  await server.close();
+  db.exec('UPDATE signupNotice SET lastAttempt=lastAttempt-600001');
+  server=await open();
+  const alerts=(await notices()).sort((a,b)=>a.subject.localeCompare(b.subject));
+  assert.equal(alerts.length,2);
+  for (const [i,n] of [1,3].entries()) {
+    const subject='New sign-up: '+n+' of 200';
+    const time=alerts[i].text.split('\n')[1];
+    assert.deepEqual(alerts[i],{email:owner,subject,text:subject+'\n'+new Date(time).toISOString()});
+  }
+  db.exec('UPDATE demo SET confirmed=200; UPDATE confirmations SET at=at-86400001');
+  assert.match(await (await fetch(server.baseURL)).text(),/team.js\?demo.*&full&/);
+  assert.equal((await finish(await begin(),303)).headers.get('location'),'/?full');
+  assert.equal((await notices()).length,2);
+});
 async function until(check, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -47,7 +196,7 @@ test('public demo on two processes', { timeout:120000 }, async t => {
       setTimeout(()=>db.exec('ROLLBACK'),5500);
     }
     if (req.url === '/models') return res.end(JSON.stringify({ data:[
-      { id:'small', max_completion_tokens:16000, pricing:{ prompt:'0', completion:'0', request:String(fee) } },
+      { id:'small', name:'Small model', max_completion_tokens:16000, pricing:{ prompt:'0', completion:'0', request:String(fee) } },
       { id:'other', pricing:{ prompt:'1', completion:'1' } },
       { id:'unknown', pricing:{} },
       { id:'extra', pricing:{prompt:'0',completion:'0',surcharge:'1'} },
@@ -75,7 +224,7 @@ test('public demo on two processes', { timeout:120000 }, async t => {
   mock.listen(0,'127.0.0.1');
   await once(mock,'listening');
   t.after(()=>{ mock.closeAllConnections(); mock.close(); });
-  const options = { data, demo:{ models:['small','unknown','priced','extra'], timeout:4000,
+  const options = { data, demo:{ places:100, models:['small','unknown','priced','extra'], timeout:4000,
     baseURL:'http://127.0.0.1:'+mock.address().port, proxyHeader:'x-visitor' } };
   let server = await startTeam(options);
   t.after(()=>server.close());
@@ -123,6 +272,7 @@ test('public demo on two processes', { timeout:120000 }, async t => {
     assert.equal(codes.length,120);
     const results = await many(120,i=>call(users[i],confirm,codes.find(c=>c.email===users[i].email),0,i%2?peer.url:server.baseURL));
     assert.equal(results.filter(r=>r.success).length,100);
+    assert.equal(new Set(results.filter(r=>r.success).map(r=>r.sample)).size,100);
     assert.equal(results.filter(r=>r.error==='The demo is full').length,20);
     assert.equal(status().confirmed,100);
     assert.equal(db.prepare("SELECT count(*) n FROM people WHERE terms='draft-1' AND agreed<=confirmed").get().n,100);
@@ -143,7 +293,21 @@ test('public demo on two processes', { timeout:120000 }, async t => {
     assert.equal(ai.ais[0].last4,undefined);
     const {id} = await call(a,'boards/new/act',{op:'board.create',args:{title:'Mine'}});
     await call(b,'boards/'+id,undefined,404);
-    assert.deepEqual(await call(b,'boards'),[]);
+    const copies = await call(b,'boards');
+    assert.equal(copies.length,1);
+    assert.equal(copies[0].versions,11);
+    assert.equal(copies[0].id,(await call(b,'info')).sample);
+    assert.notEqual(copies[0].id,info.sample);
+    await call(a,'boards/'+copies[0].id,undefined,404);
+    const coffee = 'boards/'+info.sample;
+    const version = (await call(a,coffee)).board.versions.find(v=>v.id==='v3b');
+    const item = version.items.find(i=>i.kind==='page');
+    const {url,proof}=await call(a,coffee+'/ticket',{file:item.file,versionId:version.id});
+    const page=await fetch(url,{method:'POST',headers:{origin:server.baseURL},body:new URLSearchParams({proof})});
+    assert.match(await page.text(),/Daybreak/);
+    const annotated = (await call(a,coffee+'/act',{op:'note.add',args:{id:version.id,text:'Mine'}})).board;
+    assert.equal(annotated.versions.length,11);
+    assert.deepEqual(annotated.versions.flatMap(v=>v.notes).filter(n=>n.mine).map(n=>n.text),['Mine']);
     for (const [method,path] of [['GET','people'],['POST','people'],['GET','boards/'+id+'/access'],['PUT','boards/'+id+'/access'],
       ['GET','boards/'+id+'/looking'],['PUT','ai/limit'],['PUT','ai/openrouter/key'],['DELETE','ai/openrouter/key']])
       await call(a,path,method==='GET'?undefined:{},404,server.baseURL,method);
@@ -170,7 +334,21 @@ test('public demo on two processes', { timeout:120000 }, async t => {
       assert.ok((await call(a,'boards',undefined,200,url)).length);
     };
     await checkOff(server.baseURL);
-    command('limit','50');
+    command('limit','200');
+    assert.equal(status().limit,200);
+    const visitor=(await call(e,'info')).id;
+    const charge=db.prepare("INSERT INTO ledger VALUES('pennies',?,?,?,?,?)");
+    charge.run(visitor,920000000,920000000,null,Date.now());
+    const remaining=await call(e,'ai');
+    assert.equal(remaining.left,0.08);
+    assert.equal(remaining.ais[0].names.small,'Small model');
+    assert.equal(remaining.exhausted,false); // 'priced' still fits
+    db.exec("UPDATE ledger SET reserved=930000000,cost=930000000 WHERE id='pennies'");
+    assert.equal((await call(e,'ai')).exhausted,true);
+    fee=0.07;
+    assert.equal((await call(e,'ai')).exhausted,false);
+    fee=1;
+    db.exec("DELETE FROM ledger WHERE id='pennies'");
     for (const models of [[], ['small']]) {
       const path = process.env.STUDIO_DEMO_KEY_FILE;
       if (models.length) delete process.env.STUDIO_DEMO_KEY_FILE;
@@ -212,18 +390,27 @@ test('public demo on two processes', { timeout:120000 }, async t => {
       } else for(let n=0;n<200;n+=20) jobs.push(...await many(20,i=>prepare(people[(n+i)%people.length])));
       await many(200,i=>jobs[i]('run',i%2?peer.url:server.baseURL));
     };
-    fee = 4;
+    fee = 0.8;
     await first();
-    fee = 1;
+    fee = 0.2;
     await burst([a]);
-    assert.equal(status().spend,5);
-    admin.setLimit(9);
+    assert.equal(status().spend,1);
+    const balance = await call(a,'ai');
+    assert.equal(balance.limit,1);
+    assert.equal(balance.left,0);
+    const board = (await call(a,'boards')).find(b=>b.title==='Test');
+    assert.ok((await call(a,'boards/'+board.id)).board.versions.length);
+    const zip = await fetch(server.baseURL+'/api/boards/'+board.id+'/download',{
+      headers:{origin:server.baseURL,cookie:a.cookie,'x-visitor':a.ip}});
+    assert.equal(zip.status,200);
+    assert.ok(Buffer.from(await zip.arrayBuffer()).includes('board.json'));
+    admin.setLimit(1.8);
     await burst(signed);
-    assert.equal(status().spend,9);
+    assert.equal(status().spend,1.8);
     assert.equal(requests.length,6);
     const peak = db.prepare('SELECT max(total) t,max(personal) p,max(active) a,max(own) o FROM peaks').get();
-    assert.equal(peak.t,9e9);
-    assert.equal(peak.p,5e9);
+    assert.equal(peak.t,1.8e9);
+    assert.equal(peak.p,1e9);
     assert.ok(peak.a<=6 && peak.o<=2);
     admin.setLimit(1);
     assert.match((await (await prepare(b))()).error,/budget/);
@@ -249,15 +436,15 @@ test('public demo on two processes', { timeout:120000 }, async t => {
   await t.test('fresh prices, retries, cut stream, timeouts, overrun and redaction',async()=>{
     const p = signed.find(p=>!db.prepare('SELECT 1 FROM ledger JOIN people ON person=people.id WHERE email=?').get(p.email));
     const job = await prepare(p);
-    fee = 0.25;
+    fee = 0.1;
     const before = status().held, spent = status().spend, near = (a,b) => assert.ok(Math.abs(a-b)<1e-9,a+' is not '+b);
     assert.equal((await job()).state,'failed');
     mode='cut';
     assert.equal((await job('retry')).state,'failed');
-    assert.equal(status().held,before+0.5);
+    assert.equal(status().held,before+0.2);
     mode='hang';
     assert.equal((await job('retry')).state,'failed');
-    assert.equal(status().held,before+0.75);
+    assert.equal(status().held,before+0.3);
     mode=0.012;
     const result = await job('retry',undefined,'priced');
     assert.equal(result.state,'done');
@@ -265,17 +452,17 @@ test('public demo on two processes', { timeout:120000 }, async t => {
     assert.equal(body.max_tokens,12000);
     const bytes=body.messages.reduce((n,m)=>n+Buffer.byteLength(m.content),1024);
     assert.equal(db.prepare('SELECT reserved FROM ledger ORDER BY rowid DESC').get().reserved,70000000+bytes*1000);
-    near(status().spend,spent+0.762);
+    near(status().spend,spent+0.312);
     mode=0.5;
     await job('retry');
     assert.equal(status().enabled,false);
-    near(status().spend,spent+1.262);
+    near(status().spend,spent+0.812);
     admin.switch(true);
     mode='billed';
     assert.equal((await job('retry')).state,'failed');
     // An error page is never a final bill: the whole amount stays set aside.
-    near(status().spend,spent+1.512);
-    near(status().held,before+1);
+    near(status().spend,spent+0.912);
+    near(status().held,before+0.4);
   });
   await t.test('two slots per account and six across live servers',async()=>{
     const [one,two,three,four] = signed.slice(-4);
@@ -423,6 +610,42 @@ test('visitor limits, aliases and HTTPS behind a local proxy',async t=>{
     const results=await many(4,n=>register('person'+i+n+'@example.org',ips[n]));
     assert.equal(results.filter(r=>r.status===200).length,3);
     assert.match(results.find(r=>r.status===429).text,/limit of 3.*24 hours/);
+    const before=await readdir(outbox);
+    const known=results.findIndex(r=>r.status===200);
+    // The network is now at its three new accounts. A fourth sign-up gets no code, someone with an
+    // account still gets theirs, and the two replies are the same so neither shows who has an account.
+    const returning='person'+i+known+'@example.org';
+    const capped=[];
+    for (const email of [returning,'unknown'+i+'@example.org'])
+      capped.push(await http('/api/'+send,{email,name:'Demo',terms:true},ips[0]));
+    assert.ok(capped.every(r=>r.status===200));
+    assert.equal(capped[0].text,capped[1].text);
+    assert.deepEqual(JSON.parse(capped[0].text),{success:true,limited:true});
+    const fresh=await until(async()=>{
+      const added=(await readdir(outbox)).filter(f=>!before.includes(f));
+      return added.length&&added;
+    });
+    await delay(150);
+    const codes=await Promise.all((await readdir(outbox)).filter(f=>!before.includes(f)).map(async f=>JSON.parse(await readFile(join(outbox,f)))));
+    assert.deepEqual(codes.map(m=>m.email),[returning]);
+    assert.equal(fresh.length,1);
+    const back=await http('/api/'+confirm,codes[0],ips[0]);
+    assert.equal(back.status,200);
+    assert.ok(back.headers['set-cookie']);
+    assert.equal((await http('/api/'+confirm,{email:'unknown'+i+'@example.org',otp:codes[0].otp},ips[0])).status,401);
+    // Wrong guesses are answered and paused the same way for an account and for an address without one.
+    const other='person'+i+results.findLastIndex(r=>r.status===200)+'@example.org';
+    assert.notEqual(other,returning);
+    const guessed=[];
+    for (const email of [other,'nobody'+i+'@example.org']) {
+      assert.equal((await http('/api/'+send,{email,name:'Demo',terms:true},ips[0])).status,200);
+      const replies=[];
+      for (let n=0;n<5;n++) replies.push(await http('/api/'+confirm,{email,otp:'00000000'},ips[0]));
+      guessed.push(replies.map(r=>r.status+' '+r.text));
+    }
+    assert.deepEqual(guessed[0],guessed[1]);
+    assert.ok(guessed[0].some(r=>r.startsWith('429')));
+    assert.equal(db.prepare('SELECT count(*) n FROM people').get().n,3*(i+1));
     cookie=results.find(r=>r.status===200).headers['set-cookie'][0];
     assert.match(cookie,/; Secure/);
     cookie=cookie.split(';')[0];

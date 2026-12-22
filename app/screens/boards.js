@@ -1,21 +1,32 @@
-import {el,box,button,field,select,date,thumbnail,row,primary,para,compact} from '../ui.js'
+import {el,box,button,field,select,date,thumbnail,row,primary,para,compact,phone} from '../ui.js'
 import {NAME} from '../config.js'
 
 export function createBoardsScreen({app,screens,memory,failure,refuse,store,screen,exit,combos,drafts,address,go,demo,sharing,theme,sheet,run,act,redraw,load,encode}) {
   function library(boards) {
     const appearanceSelect=select('Appearance',[['system','System'],['light','Light'],['dark','Dark']],app.appearance,theme)
     const team=store.team,owner=app.info.role==='owner',create=!team||owner||app.info.role==='edit'
-    const list=box('library',row(el('h1','grow',NAME),exit&&button('Back to the website',exit),appearanceSelect,
+    const empty=!team&&!demo()&&!boards.length
+    const list=box('library',row(el('h1','grow',NAME),exit&&button('Back to the website',exit),el('label','row','Theme',appearanceSelect),store.contact?.(),
+      store.guest&&button('Sign in',()=>store.guest(sheet)),
       team&&button(app.info.name,()=>team.account(sheet,connect,run)),
       team&&owner&&button('People',()=>team.people(sheet,run)),
-      !team&&!demo()&&button('Connect an AI',()=>connect()),demo()&&button('Start again',()=>{
+      !team&&!demo()&&button('Connect an AI',()=>connect()),demo()&&!store.guest&&button('Start again',()=>{
       const {body,close}=sheet('Start again')
       body.append(para('This puts the sample back and drops the changes you made here.'),
         primary('Put the sample back',()=>{store.reset();drafts.clear();combos.clear();sharing.clear();close();load(address('#/'))}),button('Keep my changes',close))
-    }),create&&primary('New board',()=>rename())),para(team?'Signed in as '+app.info.email:demo()?'Sample boards. Your changes last until you reload.':'Your files are in '+app.info.libraryPath))
-    if(demo()&&app.info.guide) list.append(para(app.info.guide))
+    }),create&&primary('New board',()=>rename()),
+      empty&&button('Look at sample boards',()=>location.assign('/?demo'))),
+      store.guest?store.intro(sheet):para(team?'Signed in as '+app.info.email:demo()?'Sample boards. Your changes last until you reload.':'Your files are in '+app.info.libraryPath))
+    if(demo()&&!store.guest&&app.info.guide) {
+      const action=phone()?'Tap':'Click'
+      const guide=app.info.guide.replace(/^(?:Click|Tap) any version/,action+' any version')
+        .replace('Select a card, then open it with another click or tap.',
+        action+' any version to select it, then '+action.toLowerCase()+' again to open it.')
+      list.append(para(guide))
+    }
     if(team?.demoServer) list.append(para(team.warning))
-    if(!boards.length) list.append(para(!create?'No boards shared with you yet.':'Create a board to start collecting versions.'))
+    if(empty) list.append(para('A board keeps every version of one project together so you can compare them and choose a favourite.'))
+    else if(!boards.length) list.append(para(!create?'No boards shared with you yet.':'Create a board to start collecting versions.'))
     const tiles=box('tiles')
     for(const b of boards) {
       if(team?.demoServer&&b.removed) {tiles.append(box('tile broken',para(b.title)));continue}
@@ -33,6 +44,7 @@ export function createBoardsScreen({app,screens,memory,failure,refuse,store,scre
     screen.replaceChildren(box('scroll',list))
   }
   function rename(existing=false) {
+    if(store.guest) return store.guest(sheet)
     const {body,close}=sheet(existing?'Rename board':'New board')
     const was=app.board?.title
     const name=field('Board name',existing?app.board.title:'')
@@ -68,6 +80,7 @@ export function createBoardsScreen({app,screens,memory,failure,refuse,store,scre
           (data.held?', including '+screens.money(data.held)+' held for requests still running':'')),
         ...(store.team?[compact('Monthly limit: '+screens.money(data.limit))]:[
           el('label','','Monthly limit in US dollars',limit),
+          compact('At the limit, new AI requests stop until next month or until you raise the limit.'),
           button('Save limit',()=>run(async()=>{
             if(!limit.value||!limit.checkValidity()) refuse('Enter a limit of zero or more in dollars and cents.')
             await store.setLimit(limit.valueAsNumber)
@@ -80,6 +93,11 @@ export function createBoardsScreen({app,screens,memory,failure,refuse,store,scre
         if(input) input.value=''
         const p=providers.find(item=>item.id===id)
         settings.replaceChildren()
+        if(!store.team) {
+          settings.append(compact(p.where==='Memory until the app closes'?
+            'Your key stays in memory until the app closes.':
+            'Your key is kept in this computer\u2019s password store ('+p.where+').'))
+        }
         if(p.saved) {
           const where=p.where==='Memory until the app closes'?'Kept in memory until the app closes.':'Kept in '+p.where+'.'
           settings.append(para('Key ending in '+p.last4+'. '+where))

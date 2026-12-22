@@ -17,7 +17,7 @@ Use a separate empty folder. Run `node team/server.mjs --demo --data <folder>`. 
 
 AI starts off with a $0 overall limit. The operator sets `STUDIO_DEMO_MODELS` to up to ten comma-separated OpenRouter model IDs and `STUDIO_DEMO_KEY_FILE` to a private file outside the data folder. Restart to change either. Without both settings, people can still sign in and use boards. Enabling AI with real credentials can incur charges.
 
-Run `node team/admin.mjs --data <folder> status` to see totals. Replace `status` with `limit 50`, `on` or `off`. The overall limit must be below $500. Spend includes held money. Unknown costs stay held permanently. Each account has $5 for life. The first 100 confirmations count forever, with up to three new accounts per visitor address in a rolling day. A crashed server's slots expire after 60 seconds.
+Run `node team/admin.mjs --data <folder> status` to see totals. Replace `status` with `limit 50`, `on` or `off`. The overall limit must be below $500. Spend includes held money. Unknown costs stay held permanently. Each account has $1 for life. The first 100 confirmations count forever, with up to three new accounts per visitor address in a rolling day. A crashed server's slots expire after 60 seconds.
 
 Both listeners stay on 127.0.0.1. For a reverse proxy, set both `--publicURL https://try.example.org` and `--pageURL https://pages.example.net` to distinct origins. Preserve each Host header. Only set `STUDIO_DEMO_PROXY_HEADER` when the proxy overwrites that header with a single client IP. Use one server for interactive sessions because page tickets and event streams are local to the process.
 

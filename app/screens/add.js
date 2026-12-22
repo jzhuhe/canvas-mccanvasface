@@ -1,4 +1,5 @@
 import * as core from '../core.js'
+import {appendFiles} from '../media.js'
 import {el,box,button,field,valid,thumbnail,row,primary,compact} from '../ui.js'
 
 export function createAddScreen({app,screens,store,drafts,url,home,failure,sheet,closeAll,run,act,render}) {
@@ -88,7 +89,7 @@ export function createAddScreen({app,screens,store,drafts,url,home,failure,sheet
           for(const entry of added) entry.include=companions.slice()
         }
         if(old&&items.includes(old)) items.splice(items.indexOf(old),1,{...added[0],part:old.part})
-        else items.push(...added)
+        else appendFiles(items,added)
         draw()
       } catch(e) {failure(e)}
       finally {if(!--loading) {save.disabled=false;save.textContent='Save version'}}
